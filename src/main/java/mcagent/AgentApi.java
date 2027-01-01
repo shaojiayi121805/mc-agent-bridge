@@ -114,7 +114,9 @@ final class AgentApi {
     static volatile boolean allowControl = true;
 
     private static final java.util.Set<String> READ_ONLY = java.util.Set.of(
-            "/help", "/routes", "/status", "/players", "/who", "/inv", "/scan", "/index", "/near", "/army/status", "/", "/panel");
+            "/help", "/routes", "/status", "/players", "/who", "/inv", "/scan", "/index", "/near", "/army/status", "/", "/panel",
+            "/workbench", "/workbench/status", "/workbench/guide", "/workbench/files", "/workbench/file",
+            "/workbench/jobs", "/workbench/job");
 
     private AgentApi() {
     }
@@ -125,10 +127,15 @@ final class AgentApi {
         if ("/modules".equals(path)) return ModuleRegistry.INSTANCE.listJson();
         AgentControl c = AgentControl.INSTANCE;
         try {
-            if (!allowControl && !READ_ONLY.contains(path)) {
+            boolean writeFileRoute = "/workbench/file".equals(path) && !"GET".equalsIgnoreCase(method);
+            if (!allowControl && (writeFileRoute || !READ_ONLY.contains(path))) {
                 return "{\"ok\":\"false\",\"locked\":\"true\",\"error\":\""
                         + "当前是只读模式（存在 config/mcagent-readonly.txt）：指挥接口已关闭，查询类可用。"
                         + "删掉该文件并重启即可全开。\"}";
+            }
+            /* 模型工作台 / 连接器：/workbench/* 统一由 ModelWorkbench 处理 */
+            if (path.equals("/workbench") || path.startsWith("/workbench/")) {
+                return ModelWorkbench.INSTANCE.handle(method, path, q, body);
             }
             switch (path) {
 
@@ -138,7 +145,7 @@ final class AgentApi {
                         return Json.obj("ok", "true",
                                 "protocol", "MCP 2024-11-05（JSON-RPC 2.0 over HTTP）",
                                 "usage", "POST JSON-RPC 到本路径：initialize / tools/list / tools/call",
-                                "tools", "10");
+                                "tools", "18");
                     }
                     return McpServer.handle(body);
                 }
@@ -232,6 +239,9 @@ final class AgentApi {
                                     "/capabilities", "/capability",
                                     "/modules", "/module", "/module/save", "/module/enable",
                                     "/module/select", "/module/test", "/module/selftest", "/module/status",
+                                    "/workbench", "/workbench/status", "/workbench/guide", "/workbench/files",
+                                    "/workbench/file", "/workbench/save", "/workbench/run",
+                                    "/workbench/jobs", "/workbench/job",
                                     "/effect", "/item", "/enchant", "/cmd/page", "/summon",
                                     "/scanvolume", "/geom", "/geom/undo", "/geom/status", "/schemimport",
                                     "/file/list", "/file/read", "/file/write", "/file/zip",

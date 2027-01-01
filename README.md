@@ -9,7 +9,7 @@
 > 本仓库的代码、脚本与文档由 **AI 辅助制作**：使用豆包工作客户端内的 **DeepSeek-V4.1 flash 1017** 和 **DeepSeek-V4.1 flash 1214**，以及部分通过 DeepSeek Harness 调用的 **DeepSeek 官方 API 的 DeepSeek-V4.1 flash 1017**。大量代码与文字由 AI 生成或整理，人类作者负责提出目标、审阅修改与做取舍。
 > AI 生成内容可能存在错误、遗漏、过时信息或不一致之处，使用者需要自行审阅并承担使用风险。
 
-一个在 Minecraft 26.2 的 Fabric 客户端中运行的实验性模组原型。它尝试通过本机 HTTP 接口和游戏内聊天入口控制 Carpet 假人，并提供可选的脚本与模型后端接口。项目没有经过完整验证，请把它当作“可以拿来研究和继续开发的原型”，而不是成熟可用的产品。
+一个在 Minecraft 26.2 的 Fabric 客户端中运行的实验性模组原型。当前方向是把模组做成**模型的工作台与连接器**：模组负责提供受控的脚本工作区、受限 Lua 运行时、通用能力桥、任务日志以及 HTTP / MCP 接口；具体战斗、建造等适配逻辑尽量交给模型现场写 Lua 代码解决，而不是继续在 Java 里堆硬编码战术模块。旧的 combat / army 模块接口仍保留作兼容。项目没有经过完整验证，请把它当作“可以拿来研究和继续开发的原型”，而不是成熟可用的产品。
 
 ## 当前状态
 
@@ -19,6 +19,22 @@
 - 模组的控制接口默认只监听 `127.0.0.1:25599`，没有账号鉴权，只适合在本机可信环境中使用。
 - 项目依赖 Carpet 假人机制；普通服务器（尤其是 Paper/Leaf 等服务端）通常无法使用本模组。
 - 仓库不包含游戏本体、Minecraft 资源文件、模型权重或任何 API Key。
+
+## 模型工作台与连接器（当前方向）
+
+模组（v1.20.0 起）新增 `/workbench/*` 接口，目录位于 `<存档>/mc-agent/workbench/`：
+
+- `GET /workbench/guide`：给模型看的完整使用说明（写代码前先读）
+- `GET /workbench/status`：工作台状态、脚本数量与运行中任务
+- `GET /workbench/files` / `GET /workbench/file?path=...`：列出/读取脚本
+- `POST /workbench/save` 或 `POST /workbench/file`：保存脚本（旧版本自动备份到 `.backup/`）
+- `POST /workbench/run`：运行 Lua 脚本（支持 `path` 或内联 `source`、可选假人 `name`、`args`、`ms`、`async`）
+- `GET /workbench/job?id=...` / `GET /workbench/jobs`：查看运行结果与日志
+- MCP 端（`POST /mcp`）新增对应的 `mc_workbench_*` 工具
+- 工作台脚本里可用 `mc.call("能力名", {...})` 调任意类型化能力、`mc.get("/路由", {...})` 查状态、`mc.cmd("命令")` 执行服务端命令、`mc.log(...)` 写日志
+- 旧 `/module/*`、`/combat`、`/army` 等保留兼容，但新任务优先走工作台
+
+完整契约见 [docs/WORKBENCH.md](docs/WORKBENCH.md)，示例见 [examples/workbench/demo.lua](examples/workbench/demo.lua)。
 
 ## 环境要求
 
@@ -40,8 +56,8 @@ LICENSE                 MIT 许可
 build-single.ps1        本地构建脚本
 deps.json               构建依赖清单
 tools/fetch-deps.ps1    下载/校验依赖
-docs/                   配置示例
-examples/               Lua 模块示例
+docs/                   配置示例与 WORKBENCH.md 工作台契约
+examples/               Lua 模块示例与 workbench 示例
 tests/                  少量 Lua 测试样例
 src/main/java/mcagent/  Java 源码
 src/main/resources/     Fabric 模组元数据与 Mixin 配置
@@ -80,7 +96,7 @@ src/main/resources/     Fabric 模组元数据与 Mixin 配置
 - **无鉴权**：本机 HTTP 接口没有身份验证，只监听回环地址；任何本机程序都可以调用。
 - **只适合单机测试**：不要用于公开服务器、多人服务器或他人的存档。
 - **依赖 Carpet**：假人、部分扩展点依赖 Fabric Carpet。
-- **模型接口可选**：模型输出不保证可靠，相关行为需要人工检查；项目不附带任何密钥。
+- **模型接口可选**：模型输出不保证可靠，相关行为需要人工检查；项目不附带任何密钥。工作台脚本同样在本机运行并拥有调用能力/命令的权限，请只运行可信代码。
 - 详细问题见 [STATUS.md](STATUS.md) 和 [SECURITY.md](SECURITY.md)。
 
 ## AI 制作声明
@@ -99,7 +115,7 @@ src/main/resources/     Fabric 模组元数据与 Mixin 配置
 ## English（short）
 
 `MC Agent Bridge` is an **experimental, work-in-progress** Fabric mod prototype for Minecraft 26.2.
-It exposes a local HTTP interface for controlling Carpet fake players and includes optional script/model hooks.
+It exposes a local HTTP/MCP interface for controlling Carpet fake players and, since v1.20.0, includes a model workbench: models can write and run sandboxed Lua scripts in a workspace under `mc-agent/workbench/` through `/workbench/*` endpoints.
 It is **not complete, not fully tested, and not production-ready**. Use only in an isolated test world.
 Code and documentation were **produced with AI assistance** (DeepSeek-V4.1 flash 1017 and DeepSeek-V4.1 flash 1214 via the Doubao Work client, and DeepSeek-V4.1 flash 1017 via the DeepSeek official API inside DeepSeek Harness); review before use.
 Licensed under MIT; see [NOTICE.md](NOTICE.md) for third-party notices.

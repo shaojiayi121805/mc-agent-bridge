@@ -109,7 +109,7 @@ class AgentExtension implements CarpetExtension {
 
     @Override
     public String version() {
-        return "1.19.0";
+        return "1.20.0";
     }
 
     @Override

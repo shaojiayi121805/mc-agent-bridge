@@ -381,6 +381,12 @@ final class AgentControl {
         } catch (Throwable t) {
             McAgentMod.LOG.warn("[mc-agent] 模块注册表初始化失败", t);
         }
+        /* 模型工作台：mc-agent/workbench/scripts 供模型现场写 Lua 并运行 */
+        try {
+            ModelWorkbench.INSTANCE.start(srv, this);
+        } catch (Throwable t) {
+            McAgentMod.LOG.warn("[mc-agent] 模型工作台初始化失败", t);
+        }
         if (http == null) {
             startServer();
         }
@@ -404,6 +410,7 @@ final class AgentControl {
 
     public synchronized void onServerStopping() {
         BuiltinAgent.stop();
+        ModelWorkbench.INSTANCE.stop();
         ModuleRegistry.INSTANCE.stop();
         /*
          * 退出存档时把本地 Ollama 模型也卸载。否则 keep_alive 会让 5.6GB

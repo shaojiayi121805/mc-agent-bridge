@@ -16,7 +16,7 @@ final class McpServer {
     private McpServer() {
     }
 
-    private static final String VERSION = "1.19.0";
+    private static final String VERSION = "1.20.0";
 
     /* --------------------------- 工具表 --------------------------- */
 
@@ -67,7 +67,29 @@ final class McpServer {
             tool("mc_api", "调用任意已有 GET 路由（高级用法，参数拼进 query）。",
                     p("path", "string", "路由，如 /scan") + ","
                             + p("query", "string", "query string，如 radius=8&name=Bot1"),
-                    "\"path\"")
+                    "\"path\""),
+            tool("mc_workbench_guide", "模型工作台使用说明（写 Lua 代码前先读）。", "", ""),
+            tool("mc_workbench_status", "模型工作台状态、脚本目录与运行中任务。", "", ""),
+            tool("mc_workbench_files", "列出工作台 scripts/ 下的脚本文件。", "", ""),
+            tool("mc_workbench_read", "读取工作台脚本内容。",
+                    p("path", "string", "相对 scripts/ 的路径，如 main.lua"), "\"path\""),
+            tool("mc_workbench_write", "保存/覆盖工作台脚本（旧版本自动备份）。",
+                    p("path", "string", "相对 scripts/ 的路径，如 main.lua") + ","
+                            + p("content", "string", "完整脚本内容") + ","
+                            + p("append", "string", "true/false，是否追加"),
+                    "\"path\",\"content\""),
+            tool("mc_workbench_run", "运行工作台 Lua 脚本（path 或 source 二选一；可异步）。",
+                    p("path", "string", "脚本路径，如 main.lua") + ","
+                            + p("source", "string", "内联 Lua 源码（与 path 二选一）") + ","
+                            + p("name", "string", "可选：绑定假人名") + ","
+                            + p("args", "string", "可选：JSON 字符串参数表") + ","
+                            + p("ms", "string", "时间预算毫秒，默认 20000，最大 120000") + ","
+                            + p("async", "string", "true/false，异步运行"),
+                    ""),
+            tool("mc_workbench_job", "查看某次工作台运行结果与日志。",
+                    p("id", "string", "jobId，如 wb-..."), "\"id\""),
+            tool("mc_workbench_jobs", "查看最近工作台运行摘要。",
+                    p("limit", "string", "返回条数 1..100，默认 20"), "")
     }) + "]";
 
     /* --------------------------- 入口 --------------------------- */
@@ -172,6 +194,35 @@ final class McpServer {
                         else q.put(kv.substring(0, eq), kv.substring(eq + 1));
                     }
                 }
+                break;
+            case "mc_workbench_guide":
+                path = "/workbench/guide";
+                break;
+            case "mc_workbench_status":
+                path = "/workbench/status";
+                break;
+            case "mc_workbench_files":
+                path = "/workbench/files";
+                break;
+            case "mc_workbench_read":
+                path = "/workbench/file";
+                copy(args, q, "path");
+                break;
+            case "mc_workbench_write":
+                path = "/workbench/save";
+                copy(args, q, "path", "content", "append");
+                break;
+            case "mc_workbench_run":
+                path = "/workbench/run";
+                copy(args, q, "path", "source", "name", "fake", "args", "ms", "async");
+                break;
+            case "mc_workbench_job":
+                path = "/workbench/job";
+                copy(args, q, "id");
+                break;
+            case "mc_workbench_jobs":
+                path = "/workbench/jobs";
+                copy(args, q, "limit");
                 break;
             default:
                 return error(id, -32602, "未知工具：" + name);

@@ -86,6 +86,27 @@ final class CapabilityRegistry {
                 Set.of("id"), Set.of("id"));
         add("module_selftest", "模块运行时自检", "{}", "module", "module:selftest", Set.of(), Set.of());
 
+        /* 模型工作台：现场写 Lua -> 运行 -> 读日志；优先于旧的硬编码战斗模块 */
+        add("workbench_status", "工作台状态（目录/脚本数/运行中任务）", "{}", "read", "/workbench/status",
+                Set.of(), Set.of());
+        add("workbench_guide", "模型工作台使用说明（写代码前先读）", "{}", "read", "/workbench/guide",
+                Set.of(), Set.of());
+        add("workbench_files", "列出工作台脚本", "{}", "read", "/workbench/files",
+                Set.of(), Set.of());
+        add("workbench_read", "读取工作台脚本", "{\"path\":\"string\"}", "read", "/workbench/file",
+                Set.of("path"), Set.of("path"));
+        add("workbench_write", "保存/覆盖工作台脚本（自动备份旧版本）",
+                "{\"path\":\"string\",\"content\":\"string\",\"append\":\"bool?\"}", "control", "/workbench/save",
+                Set.of("path", "content"), Set.of("path", "content", "append"));
+        add("workbench_run", "运行工作台 Lua（现场写代码适配）",
+                "{\"path\":\"string?\",\"source\":\"string?\",\"name\":\"string?\",\"args\":\"json?\",\"ms\":\"number?\",\"async\":\"bool?\"}",
+                "control", "/workbench/run", Set.of(),
+                Set.of("path", "source", "name", "fake", "args", "ms", "async"));
+        add("workbench_jobs", "查看最近工作台运行记录", "{\"limit\":\"number?\"}", "read", "/workbench/jobs",
+                Set.of(), Set.of("limit"));
+        add("workbench_job", "查看某次工作台运行结果与日志", "{\"id\":\"string\"}", "read", "/workbench/job",
+                Set.of("id"), Set.of("id"));
+
         add("effect", "读/给/清药水效果", "{\"name\":\"string\",\"action\":\"list|give|remove|clear?\",\"effect\":\"string?\",\"seconds\":\"number?\",\"amplifier\":\"number?\"}",
                 "control", "/effect", Set.of("name"), Set.of("name", "action", "effect", "seconds", "amplifier", "hideParticles"));
         add("item_edit", "改主手物品名称/描述", "{\"name\":\"string\",\"action\":\"name|lore|clear\",\"text\":\"string?\"}",
