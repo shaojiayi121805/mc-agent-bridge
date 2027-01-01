@@ -98,14 +98,31 @@ final class CapabilityRegistry {
         add("workbench_write", "保存/覆盖工作台脚本（自动备份旧版本）",
                 "{\"path\":\"string\",\"content\":\"string\",\"append\":\"bool?\"}", "control", "/workbench/save",
                 Set.of("path", "content"), Set.of("path", "content", "append"));
-        add("workbench_run", "运行工作台 Lua（现场写代码适配）",
-                "{\"path\":\"string?\",\"source\":\"string?\",\"name\":\"string?\",\"args\":\"json?\",\"ms\":\"number?\",\"async\":\"bool?\"}",
+        add("workbench_run", "运行工作台 Lua（现场写代码适配；默认附带 reward 计分）",
+                "{\"path\":\"string?\",\"source\":\"string?\",\"name\":\"string?\",\"args\":\"json?\",\"ms\":\"number?\",\"async\":\"bool?\",\"reward\":\"bool?\"}",
                 "control", "/workbench/run", Set.of(),
-                Set.of("path", "source", "name", "fake", "args", "ms", "async"));
+                Set.of("path", "source", "name", "fake", "args", "ms", "async", "reward"));
         add("workbench_jobs", "查看最近工作台运行记录", "{\"limit\":\"number?\"}", "read", "/workbench/jobs",
                 Set.of(), Set.of("limit"));
         add("workbench_job", "查看某次工作台运行结果与日志", "{\"id\":\"string\"}", "read", "/workbench/job",
                 Set.of("id"), Set.of("id"));
+
+        /* 奖励/惩罚：每轮任务输出 score / sign / components，正负收益一目了然 */
+        add("reward_guide", "奖励/惩罚机制说明（权重、接口、脚本函数）", "{}", "read", "/reward/guide",
+                Set.of(), Set.of());
+        add("reward_start", "开始一个奖励回合（绑定假人；同假人旧回合自动结束）",
+                "{\"name\":\"string?\",\"goal\":\"string?\",\"x\":\"number?\",\"y\":\"number?\",\"z\":\"number?\"}",
+                "control", "/reward/start", Set.of(),
+                Set.of("name", "fake", "goal", "x", "y", "z", "goalX", "goalY", "goalZ"));
+        add("reward_finish", "结束奖励回合并返回 reward 对象（score/sign/components）",
+                "{\"id\":\"string\",\"success\":\"bool?\",\"reason\":\"string?\"}",
+                "control", "/reward/finish", Set.of("id"), Set.of("id", "success", "reason", "note"));
+        add("reward_status", "查看某回合当前/已保存的 reward", "{\"id\":\"string\"}", "read", "/reward/status",
+                Set.of("id"), Set.of("id"));
+        add("reward_active", "列出进行中的奖励回合", "{}", "read", "/reward/active",
+                Set.of(), Set.of());
+        add("reward_rounds", "查看最近历史奖励回合摘要", "{\"limit\":\"number?\"}", "read", "/reward/rounds",
+                Set.of(), Set.of("limit"));
 
         add("effect", "读/给/清药水效果", "{\"name\":\"string\",\"action\":\"list|give|remove|clear?\",\"effect\":\"string?\",\"seconds\":\"number?\",\"amplifier\":\"number?\"}",
                 "control", "/effect", Set.of("name"), Set.of("name", "action", "effect", "seconds", "amplifier", "hideParticles"));

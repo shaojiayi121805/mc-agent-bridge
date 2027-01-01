@@ -55,15 +55,17 @@ final class ModelWorkbench {
         final String id;
         final String label;
         final String fake;
+        final String roundId;
         final long startedAt = System.currentTimeMillis();
         volatile String status = "queued";
         volatile long ms;
         volatile String resultJson;
 
-        Job(String id, String label, String fake) {
+        Job(String id, String label, String fake, String roundId) {
             this.id = id;
             this.label = label;
             this.fake = fake;
+            this.roundId = roundId;
         }
     }
 
@@ -148,7 +150,7 @@ final class ModelWorkbench {
                 Object args = q.containsKey("args") ? q.get("args") : bm.get("args");
                 return runRequest(strParam(q, bm, "path"), strParam(q, bm, "source"),
                         name, args, intParam(q, bm, "ms", WorkbenchRuntime.DEFAULT_MS),
-                        boolParam(q, bm, "async", false));
+                        boolParam(q, bm, "async", false), boolParam(q, bm, "reward", true));
             }
             if (p.equals("/workbench/jobs")) {
                 return jobsJson(intParam(q, bm, "limit", 20));
@@ -227,6 +229,8 @@ final class ModelWorkbench {
                  {"path":"main.lua","name":"Bot1","args":{"target":"Zombie"},"ms":20000,"async":false}
                  也可以用 {"source":"mc.log('hi')"} 直接运行内联代码；name/fake 可省略。
                  async=true 立即返回 jobId，之后用 /workbench/job?id=... 查结果。
+                 默认 reward=true：每次运行自动开一个奖励回合，结果里附带 reward 对象（score/sign/components）。
+                 传 reward=false 可关闭本轮计分。
             GET  /workbench/job?id=<jobId>
                  查看某次运行的完整结果与日志。
             GET  /workbench/jobs?limit=20
@@ -248,6 +252,18 @@ final class ModelWorkbench {
             mc.get("/route", {...})  调用 GET 路由；返回解析后的 Lua 表
             mc.route("/route", {...}) mc.get 的别名
             mc.cmd("命令")           以服务端权限执行 Minecraft 命令，返回输出字符串
+            mc.reward(delta, "原因") 给本轮奖励/惩罚追加手调分（±50 上限），返回是否成功
+            mc.outcome(true|false, "原因") 标记本轮目标是否完成（完成 +15 / 失败 -5）
+
+            奖励/惩罚（每轮都能看到正收益还是负收益）：
+            - /workbench/run 默认自动开回合，结果里的 reward 形如
+              {"score":12.5,"sign":"positive|negative|neutral","positive":true,"goalSuccess":true,
+               "components":{"damageDealt":...,"damageTaken":...,"kills":...,"deaths":...,
+               "goal":...,"progress":...,"time":...,"manual":...},"metrics":{...},"summary":"..."}
+            - 正数=有收益，负数=负收益；看 components 判断下一步该改什么。
+            - 也可以显式管理回合：/reward/start?name=Bot1&goal=...、/reward/finish?id=...&success=true|false、
+              /reward/status?id=...、/reward/active、/reward/rounds、/reward/guide。
+            - 回合文件保存在 <存档>/mc-agent/rewards/<id>.json，索引追加到 mc-agent/rewards.jsonl。
 
             注意：
             - mc.call / mc.get 的返回值来自 JSON 解析；JSON 里的 "true"/"false" 是字符串。
@@ -419,7 +435,7 @@ final class ModelWorkbench {
     /* ============================== 运行 ============================== */
 
     private String runRequest(String rel, String source, String fake, Object argsObj,
-                              int ms, boolean async) {
+                              int ms, boolean async, boolean rewardEnabled) {
         if (!initialized || control == null) return err("工作台尚未初始化或服务器未就绪");
         String code;
         String label;
@@ -453,7 +469,9 @@ final class ModelWorkbench {
                 : Math.max(500, Math.min(WorkbenchRuntime.MAX_MS, ms));
         String jobId = "wb-" + Long.toString(System.currentTimeMillis(), 36) + "-" + seq.incrementAndGet();
         String fakeName = fake == null || fake.isBlank() ? null : fake.trim();
-        Job job = new Job(jobId, label, fakeName);
+        String roundId = rewardEnabled
+                ? RewardSystem.startInternal(fakeName, "workbench:" + label, null, null, null) : null;
+        Job job = new Job(jobId, label, fakeName, roundId);
         synchronized (lock) {
             jobs.put(jobId, job);
             while (jobs.size() > MAX_JOBS_IN_MEMORY) {
@@ -476,6 +494,7 @@ final class ModelWorkbench {
             } catch (Throwable t) {
                 job.status = "failed";
                 job.resultJson = err("提交任务失败: " + t);
+                if (job.roundId != null) RewardSystem.finishInternal(job.roundId, null, "submit_failed");
                 return job.resultJson;
             }
             return "{\"ok\":\"true\",\"jobId\":" + Json.q(jobId)
@@ -489,11 +508,24 @@ final class ModelWorkbench {
 
     private void runJob(Job job, String code, String label, String fake, Object argsObj, int budget) {
         job.status = "running";
-        String result = WorkbenchRuntime.run(control, fake, code, label, budget, argsObj, job.id);
+        String result = WorkbenchRuntime.run(control, fake, code, label, budget, argsObj, job.id, job.roundId);
+        if (job.roundId != null) {
+            String rewardSnap = RewardSystem.finishInternal(job.roundId, null, null);
+            if (rewardSnap != null) result = injectReward(result, rewardSnap);
+        }
         job.ms = System.currentTimeMillis() - job.startedAt;
         job.resultJson = result;
         job.status = result.contains("\"ok\":\"true\"") ? "done" : "failed";
         persistJob(job);
+    }
+
+    private static String injectReward(String result, String rewardSnap) {
+        if (result == null) return "{\"reward\":" + rewardSnap + "}";
+        String t = result.trim();
+        if (t.endsWith("}")) {
+            return t.substring(0, t.length() - 1) + ",\"reward\":" + rewardSnap + "}";
+        }
+        return t;
     }
 
     private void persistJob(Job job) {

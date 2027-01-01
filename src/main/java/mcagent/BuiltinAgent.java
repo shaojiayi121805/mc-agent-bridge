@@ -654,6 +654,9 @@ final class BuiltinAgent {
                查结果：{"action":"tool","tool":"capability","args":{"capability":"workbench_job","id":"wb-..."}}
                工作台脚本里可用 mc.call("能力名", {...}) 调任意能力，用 mc.get("/路由", {...}) 查状态，
                用 mc.log(...) 写日志；旧 combat 模块只作兼容保留，优先用工作台脚本适配。
+               每轮结果自带 reward：正数=有收益，负数=负收益；看 reward.score / reward.sign / reward.components
+               判断这一轮赚了还是亏了，并据此调整下一步。脚本里可用 mc.reward(delta,"原因") 手调分、
+               mc.outcome(true|false,"原因") 标记目标成败；也可显式调 reward_start / reward_finish / reward_status 能力。
             5) 兼容旧版 Lua 战斗模块（只在明确需要时使用）：
                保存：{"action":"tool","tool":"capability","args":{"capability":"module_save","id":"combat.mybot","name":"我的打法","kind":"combat","source":"function decide(obs)\\n  return { action = \\"ATTACK\\", target = obs.enemies[1].id }\\nend"}}
                启用：{"action":"tool","tool":"capability","args":{"capability":"module_enable","id":"combat.mybot","enabled":"true"}}
@@ -697,6 +700,11 @@ final class BuiltinAgent {
             /workbench/save?path=main.lua&content=...  保存工作台脚本
             /workbench/run?path=main.lua&name=Bot1 运行工作台脚本
             /workbench/job?id=wb-...               查看工作台运行结果
+            /reward/guide                          奖励/惩罚机制说明
+            /reward/start?name=Bot1&goal=...       开始一轮奖励记账
+            /reward/finish?id=rw-...&success=true  结束回合并拿到正/负收益
+            /reward/status?id=rw-...               查看某回合当前收益
+            /reward/rounds?limit=20                最近历史回合摘要
 
             【规则】
             1. 先看再做：位置不明就先 /status 或 /scan，不许猜坐标。

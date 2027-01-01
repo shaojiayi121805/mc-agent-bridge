@@ -122,6 +122,7 @@ class AgentExtension implements CarpetExtension {
     public void onTick(MinecraftServer server) {
         Army.onServerTick(server);
         Kit.onServerTick(server);
+        RewardSystem.onServerTick(server);
         ModuleRegistry.INSTANCE.onServerTick(server);
     }
 

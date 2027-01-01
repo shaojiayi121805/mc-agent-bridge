@@ -161,13 +161,54 @@ final class PathFinder {
         return true;
     }
 
-    /** 目标格的六邻是否全部不可站（密封盒、孤立平台）——用于 A* 前的快速无路判定。 */
+    /** 目标格的 8 邻域（含对角与上下 1 格）是否全部不可站——用于 A* 前的快速无路判定。 */
     private static boolean isolated(ServerLevel lvl, BlockPos p) {
-        int[][] dirs = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, 1, 0}, {0, -1, 0}};
-        for (int[] d : dirs) {
-            if (canStand(lvl, p.getX() + d[0], p.getY() + d[1], p.getZ() + d[2])) return false;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dz == 0) continue;
+                for (int dy = -1; dy <= 1; dy++) {
+                    if (canStand(lvl, p.getX() + dx, p.getY() + dy, p.getZ() + dz)) return false;
+                }
+            }
         }
         return true;
+    }
+
+    /** 邻近危险方块的数量（用于给贴着火/岩浆走的路径加惩罚）。 */
+    private static int nearHazard(ServerLevel lvl, int x, int y, int z) {
+        int n = 0;
+        int[][] d = {{1,0},{-1,0},{0,1},{0,-1}};
+        for (int[] h : d) {
+            if (dangerous(lvl.getBlockState(new BlockPos(x + h[0], y - 1, z + h[1])))) n++;
+            if (dangerous(lvl.getBlockState(new BlockPos(x + h[0], y, z + h[1])))) n++;
+            if (dangerous(lvl.getBlockState(new BlockPos(x + h[0], y + 1, z + h[1])))) n++;
+        }
+        if (dangerous(lvl.getBlockState(new BlockPos(x, y - 1, z)))) n++;
+        return n;
+    }
+
+    /** 单次寻路的诊断结果：路径、访问节点数、是否撞到节点上限、失败原因。 */
+    static final class Result {
+        final List<BlockPos> path;
+        final int nodesVisited;
+        final boolean truncated;
+        final String reason;
+
+        Result(List<BlockPos> path, int nodesVisited, boolean truncated, String reason) {
+            this.path = path == null ? new ArrayList<>() : path;
+            this.nodesVisited = nodesVisited;
+            this.truncated = truncated;
+            this.reason = reason == null ? "" : reason;
+        }
+
+        boolean ok() {
+            return !path.isEmpty();
+        }
+    }
+
+    /** 旧调用签名：只返回路径，保持兼容。 */
+    public static List<BlockPos> find(ServerLevel lvl, BlockPos from, BlockPos to, int maxNodes) {
+        return findDetailed(lvl, from, to, maxNodes).path;
     }
 
     /* --------------------------- 代价模型 --------------------------- */
@@ -271,7 +312,7 @@ final class PathFinder {
      * @param maxNodes 搜索节点上限（防止卡死）
      * @return 从起点（不含）到终点的坐标序列；找不到返回空表
      */
-    public static List<BlockPos> find(ServerLevel lvl, BlockPos from, BlockPos to, int maxNodes) {
+    public static Result findDetailed(ServerLevel lvl, BlockPos from, BlockPos to, int maxNodes) {
         List<BlockPos> empty = new ArrayList<>();
         int minY = lvl.getMinY() + 1;
         int maxY = lvl.getMaxY() - 2;
@@ -280,29 +321,30 @@ final class PathFinder {
         BlockPos start = from;
         if (!canStand(lvl, start.getX(), start.getY(), start.getZ())) {
             int gy = groundBelow(lvl, start.getX(), start.getY(), start.getZ(), minY);
-            if (gy == -999) return empty;
+            if (gy == -999) return new Result(empty, 0, false, "start_no_ground");
             start = new BlockPos(start.getX(), gy, start.getZ());
         }
         /* 终点同理 */
         BlockPos goal = to;
         if (!canStand(lvl, goal.getX(), goal.getY(), goal.getZ())) {
             int gy = groundBelow(lvl, goal.getX(), goal.getY(), goal.getZ(), minY);
-            if (gy == -999) return empty;
+            if (gy == -999) return new Result(empty, 0, false, "goal_no_ground");
             goal = new BlockPos(goal.getX(), gy, goal.getZ());
         }
 
         /*
          * 【2026-12-02】密封盒/孤立格快速失败：
-         * 目标六邻没有一个可站时，A* 再展开两万个节点也到不了。
-         * 实测 /walk 到 obsidian 密封盒中心会卡满 30 秒 HTTP 超时，
-         * 调用方连“无路”都拿不到。这里先做局部判定，直接如实返回空路径。
+         * 目标邻域没有一个可站时，A* 再展开两万个节点也到不了。
          */
-        if (isolated(lvl, goal)) return empty;
+        if (isolated(lvl, goal)) return new Result(empty, 0, false, "goal_isolated");
+        if (start.equals(goal)) return new Result(empty, 0, false, "already_there");
 
         final BlockPos goalF = goal;
         Map<BlockPos, BlockPos> cameFrom = new HashMap<>();
         Map<BlockPos, Double> gScore = new HashMap<>();
         Set<BlockPos> closed = new HashSet<>();
+        /* 单次寻路内的可站缓存：同一点会被父节点反复查询，缓存能明显减少方块状态读取 */
+        Map<BlockPos, Boolean> standCache = new HashMap<>();
 
         /*
          * ── 【2026-10-17 修 U6：f 值必须在**入队时**固化】──────────────────
@@ -350,7 +392,7 @@ final class PathFinder {
                 Collections.reverse(full.subList(1, full.size()));
                 List<BlockPos> smoothed = PathSmoothing.smooth(full,
                         (x0, y0, z0, x1, y1, z1) -> segmentSafe(lvl, x0, y0, z0, x1, y1, z1), 8);
-                return new ArrayList<>(smoothed.subList(1, smoothed.size()));
+                return new Result(new ArrayList<>(smoothed.subList(1, smoothed.size())), nodes, false, "ok");
             }
 
             double curG = g;
@@ -362,7 +404,9 @@ final class PathFinder {
                 for (int dy = 1; dy >= -3; dy--) {
                     int nx = cur.getX() + dx, ny = cur.getY() + dy, nz = cur.getZ() + dz;
                     if (ny < minY || ny > maxY) continue;
-                    if (!canStand(lvl, nx, ny, nz)) continue;
+                    BlockPos np = new BlockPos(nx, ny, nz);
+                    boolean stand = standCache.computeIfAbsent(np, k -> canStand(lvl, nx, ny, nz));
+                    if (!stand) continue;
 
                     /*
                      * 【2026-10-18 修：穿角检查必须覆盖身体实际扫过的高度区间】
@@ -375,8 +419,7 @@ final class PathFinder {
                      */
                     if (diagonal && !cornerClear(lvl, cur, dx, dz, ny)) continue;
 
-                    BlockPos np = new BlockPos(nx, ny, nz);
-                    double ng = curG + stepCost(diagonal, dy);
+                    double ng = curG + stepCost(diagonal, dy) + nearHazard(lvl, nx, ny, nz) * 0.75;
 
                     if (ng < gScore.getOrDefault(np, 1e9)) {
                         gScore.put(np, ng);
@@ -388,6 +431,9 @@ final class PathFinder {
                 }
             }
         }
-        return empty;
+        if (nodes >= maxNodes && !open.isEmpty()) {
+            return new Result(empty, nodes, true, "node_limit");
+        }
+        return new Result(empty, nodes, false, "no_path");
     }
 }

@@ -387,6 +387,12 @@ final class AgentControl {
         } catch (Throwable t) {
             McAgentMod.LOG.warn("[mc-agent] 模型工作台初始化失败", t);
         }
+        /* 奖励/惩罚机制：mc-agent/rewards/ 与 rewards.jsonl */
+        try {
+            RewardSystem.bind(srv.getServerDirectory());
+        } catch (Throwable t) {
+            McAgentMod.LOG.warn("[mc-agent] 奖励系统初始化失败", t);
+        }
         if (http == null) {
             startServer();
         }
@@ -411,6 +417,7 @@ final class AgentControl {
     public synchronized void onServerStopping() {
         BuiltinAgent.stop();
         ModelWorkbench.INSTANCE.stop();
+        try { RewardSystem.stop(); } catch (Throwable ignored) {}
         ModuleRegistry.INSTANCE.stop();
         /*
          * 退出存档时把本地 Ollama 模型也卸载。否则 keep_alive 会让 5.6GB
@@ -1451,23 +1458,36 @@ final class AgentControl {
              * 现在先在服务器线程算一次 A*（PathFinder），无路直接 ok:false，
              * 有路就把真实路径交给 Army 逐点跟随；到没到由 /walk/status 如实回传。
              */
-            java.util.List<BlockPos> path = PathFinder.find(fp.level(),
+            PathFinder.Result pr = PathFinder.findDetailed(fp.level(),
                     BlockPos.containing(fp.getX(), fp.getY(), fp.getZ()), to, maxNodes);
-            if (path.isEmpty()) {
+            if (pr.path.isEmpty()) {
+                if ("already_there".equals(pr.reason)) {
+                    outJson[0] = Json.obj("ok", "true", "arrived", "true", "steps", "0",
+                            "reason", Json.q("already_there"),
+                            "nodesVisited", String.valueOf(pr.nodesVisited),
+                            "note", Json.q("当前位置已与目标格重合"));
+                    return;
+                }
                 outJson[0] = Json.obj("ok", "false",
                         "state", Json.q("failed"),
                         "error", Json.q("A* 找不到从当前位置到 (" + tx + "," + ty + "," + tz
-                                + ") 的可行路径（上限 " + maxNodes + " 节点）"),
+                                + ") 的可行路径（原因 " + pr.reason + "，访问 " + pr.nodesVisited
+                                + " 节点，上限 " + maxNodes + "）"),
                         "reason", Json.q("A* 找不到从当前位置到 (" + tx + "," + ty + "," + tz
-                                + ") 的可行路径（上限 " + maxNodes + " 节点）"),
+                                + ") 的可行路径（原因 " + pr.reason + "，访问 " + pr.nodesVisited
+                                + " 节点，上限 " + maxNodes + "）"),
                         "from", Json.obj("x", String.valueOf(fp.getX()),
                                 "y", String.valueOf(fp.getY()), "z", String.valueOf(fp.getZ())),
-                        "maxNodes", String.valueOf(maxNodes));
+                        "maxNodes", String.valueOf(maxNodes),
+                        "nodesVisited", String.valueOf(pr.nodesVisited),
+                        "truncated", pr.truncated ? "true" : "false");
                 return;
             }
+            java.util.List<BlockPos> path = pr.path;
             Army.submitWalkPath(fakeName, tx + 0.5, ty, tz + 0.5, path, stepMs);
             outJson[0] = Json.obj("ok", "true", "walking", "true",
                     "nodes", String.valueOf(path.size()),
+                    "nodesVisited", String.valueOf(pr.nodesVisited),
                     "from", Json.obj("x", String.valueOf(fp.getX()),
                             "y", String.valueOf(fp.getY()), "z", String.valueOf(fp.getZ())),
                     "to", Json.obj("x", String.valueOf(tx + 0.5),
@@ -1872,6 +1892,8 @@ final class AgentControl {
             fp.resetAttackStrengthTicker();
             fp.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
             info[2] = t.getHealth();
+            RewardSystem.recordDamageDealt(fakeName, Math.max(0, info[1] - info[2]),
+                    info[1] > 0 && (info[2] <= 0 || t.isDeadOrDying()));
         }, 5000);
         if (e != null) return e;
         if (err[0] != null) {
@@ -4946,6 +4968,8 @@ final class AgentControl {
                 fp.resetAttackStrengthTicker();
                 fp.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
                 hp[1] = t.getHealth();
+                RewardSystem.recordDamageDealt(fp.getGameProfile().name(), Math.max(0, hp[0] - hp[1]),
+                        hp[0] > 0 && (hp[1] <= 0 || t.isDeadOrDying()));
                 lastHitTick[0] = tick;
             }, 3000);
             if (e != null) { stop[0] = e; break; }
@@ -5641,6 +5665,8 @@ final class AgentControl {
                         fp.resetAttackStrengthTicker();
                         fp.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
                         double dealt = Math.max(0, before - t.getHealth());
+                        RewardSystem.recordDamageDealt(fp.getGameProfile().name(), dealt,
+                                dealt > 0 && t.isDeadOrDying());
                         /* 只有真的掉血才算命中；无敌帧吃掉的刀不再虚增 hits。 */
                         if (dealt > 0) { state.hits++; hitOut[0] = true; }
                         dmgOut[0] = dealt;
@@ -6899,9 +6925,13 @@ final class AgentControl {
                     case "ATTACK": {
                         fp.lookAt(EntityAnchorArgument.Anchor.EYES, t.getEyePosition());
                         if (d <= 4.5 && canSee(fp, t)) {
+                            float before = t.getHealth();
                             fp.attack(t);
                             fp.resetAttackStrengthTicker();
                             fp.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+                            RewardSystem.recordDamageDealt(fp.getGameProfile().name(),
+                                    Math.max(0, before - t.getHealth()),
+                                    before > 0 && t.isDeadOrDying());
                             applied[0] = "hit";
                             didHit[0] = true;
                         } else {

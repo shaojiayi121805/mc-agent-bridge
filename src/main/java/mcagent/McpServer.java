@@ -89,6 +89,22 @@ final class McpServer {
             tool("mc_workbench_job", "查看某次工作台运行结果与日志。",
                     p("id", "string", "jobId，如 wb-..."), "\"id\""),
             tool("mc_workbench_jobs", "查看最近工作台运行摘要。",
+                    p("limit", "string", "返回条数 1..100，默认 20"), ""),
+            tool("mc_reward_guide", "奖励/惩罚机制说明（权重、接口、脚本函数）。", "", ""),
+            tool("mc_reward_start", "开始一个奖励回合（绑定假人；同假人旧回合自动结束）。",
+                    p("name", "string", "假人名（可省略）") + ","
+                            + p("goal", "string", "这一轮的目标描述") + ","
+                            + p("x", "string", "目标点 x（可选）") + ","
+                            + p("y", "string", "目标点 y（可选）") + ","
+                            + p("z", "string", "目标点 z（可选）"), ""),
+            tool("mc_reward_finish", "结束奖励回合并返回 reward 对象（score/sign/components）。",
+                    p("id", "string", "roundId，如 rw-...") + ","
+                            + p("success", "string", "true/false，本轮目标是否完成") + ","
+                            + p("reason", "string", "原因说明（可选）"), "\"id\""),
+            tool("mc_reward_status", "查看某回合当前/已保存的 reward。",
+                    p("id", "string", "roundId，如 rw-..."), "\"id\""),
+            tool("mc_reward_active", "列出进行中的奖励回合。", "", ""),
+            tool("mc_reward_rounds", "查看最近历史奖励回合摘要。",
                     p("limit", "string", "返回条数 1..100，默认 20"), "")
     }) + "]";
 
@@ -214,7 +230,7 @@ final class McpServer {
                 break;
             case "mc_workbench_run":
                 path = "/workbench/run";
-                copy(args, q, "path", "source", "name", "fake", "args", "ms", "async");
+                copy(args, q, "path", "source", "name", "fake", "args", "ms", "async", "reward");
                 break;
             case "mc_workbench_job":
                 path = "/workbench/job";
@@ -222,6 +238,28 @@ final class McpServer {
                 break;
             case "mc_workbench_jobs":
                 path = "/workbench/jobs";
+                copy(args, q, "limit");
+                break;
+            case "mc_reward_guide":
+                path = "/reward/guide";
+                break;
+            case "mc_reward_start":
+                path = "/reward/start";
+                copy(args, q, "name", "fake", "goal", "x", "y", "z", "goalX", "goalY", "goalZ");
+                break;
+            case "mc_reward_finish":
+                path = "/reward/finish";
+                copy(args, q, "id", "success", "reason", "note");
+                break;
+            case "mc_reward_status":
+                path = "/reward/status";
+                copy(args, q, "id");
+                break;
+            case "mc_reward_active":
+                path = "/reward/active";
+                break;
+            case "mc_reward_rounds":
+                path = "/reward/rounds";
                 copy(args, q, "limit");
                 break;
             default:

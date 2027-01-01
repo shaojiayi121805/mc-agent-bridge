@@ -17,6 +17,13 @@
 - 旧的 combat / army 硬编码模块保留作兼容，不再作为新功能的主要方向；具体适配逻辑交给模型现场写 Lua。
 - 验证范围：Java 编译通过；`WorkbenchRuntime` 做过无头 Lua 冒烟测试（参数/日志/沙箱隔离/超时/路由重入拦截）。**尚未在 Minecraft 游戏内实际加载验证工作台 HTTP/MCP 流程和真实假人动作。**
 
+## 寻路与奖励机制改造（2027-01-01，实验性）
+
+- 寻路（`PathFinder` / `Army.tickWalkGoals`）：新增 `findDetailed` 诊断（`path`/`nodesVisited`/`truncated`/`reason`）、8 邻域孤立快速失败、危险方块邻近惩罚、单次寻路可站缓存；`Army` 的 `WalkStatus` 输出 `nodesVisited`/`repaths`，改进到达判定、起跳时机与卡住重算（每秒检查、连续 2 次卡住重算、最多 3 次后失败）。`AgentControl.walkTo` 已处理 `already_there` 并回传诊断。
+- 奖励/惩罚（新增 `RewardSystem`）：`/reward/start|finish|status|active|rounds|guide` 路由、`reward_*` 能力、`mc_reward_*` MCP 工具；工作台 `/workbench/run` 默认自动开回合并在结果附带 `reward`（`score`/`sign`/`components`/`metrics`/`summary`），脚本可用 `mc.reward` / `mc.outcome`；回合保存到 `mc-agent/rewards/` 与 `rewards.jsonl`。
+- 近战攻击钩子（`/hit`、`/fight`、战斗循环、`Army.duelAttack` 等）记录造成伤害与击杀；弓/投掷物等非近战伤害暂未逐发计入。
+- 验证范围：Java 编译通过（66 个源文件）；`RewardSystem` 与 `WorkbenchRuntime` 奖励函数做过无头冒烟测试（正/负回合、`mc.reward` / `mc.outcome`、落盘与 HTTP 路由）。**寻路与奖励均尚未在 Minecraft 游戏内实机验证**，奖励权重是初始值、未经过实战调参。
+
 ## 尚未完成或需要处理的问题
 
 - 战斗攻击冷却相关逻辑不完整，实战表现和伤害数据可能不准确。

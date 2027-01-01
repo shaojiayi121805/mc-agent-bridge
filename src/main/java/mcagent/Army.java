@@ -243,6 +243,8 @@ final class Army {
         long lastProgressAt;
         int stuck;
         int repaths;
+        int nodesVisited;
+        String pathReason = "";
         WalkGoal(double x, double y, double z, long expire, long startedAt, int stepMs) {
             this.x = x; this.y = y; this.z = z;
             this.expire = expire; this.startedAt = startedAt;
@@ -260,6 +262,8 @@ final class Army {
         volatile long updatedAt = System.currentTimeMillis();
         volatile long startedAt = System.currentTimeMillis();
         volatile int pathNodes = 0;
+        volatile int nodesVisited = 0;
+        volatile int repaths = 0;
 
         WalkStatus(String name) { this.name = name; }
 
@@ -273,6 +277,8 @@ final class Army {
                     "target", Json.obj("x", String.valueOf(tx), "y", String.valueOf(ty),
                             "z", String.valueOf(tz)),
                     "pathNodes", String.valueOf(pathNodes),
+                    "nodesVisited", String.valueOf(nodesVisited),
+                    "repaths", String.valueOf(repaths),
                     "elapsedMs", String.valueOf(updatedAt - startedAt));
         }
     }
@@ -462,6 +468,8 @@ final class Army {
             st.state = state;
             st.reason = reason == null ? "" : reason;
             st.updatedAt = System.currentTimeMillis();
+            st.nodesVisited = g.nodesVisited;
+            st.repaths = g.repaths;
             if (st.remaining < 0) st.remaining = 0;
         }
     }
@@ -486,19 +494,6 @@ final class Army {
                 fp.setDeltaMovement(0.0, fp.getDeltaMovement().y, 0.0);
                 continue;
             }
-            if (g.path == null) {
-                g.path = PathFinder.find(fp.level(),
-                        BlockPos.containing(fp.getX(), fp.getY(), fp.getZ()),
-                        new BlockPos((int) Math.floor(g.x), (int) Math.floor(g.y), (int) Math.floor(g.z)),
-                        8000);
-                g.lastX = fp.getX(); g.lastZ = fp.getZ(); g.lastProgressAt = now;
-                if (st != null) st.pathNodes = g.path.size();
-                if (g.path.isEmpty()) {
-                    finishWalk(name, g, "failed", "A* 在 8000 个节点内找不到可行路径");
-                    fp.setDeltaMovement(0.0, fp.getDeltaMovement().y, 0.0);
-                    continue;
-                }
-            }
             double fdx = g.x - fp.getX(), fdz = g.z - fp.getZ();
             double finalDist = Math.sqrt(fdx * fdx + fdz * fdz);
             if (finalDist <= 1.2 && Math.abs(g.y - fp.getY()) <= 1.5) {
@@ -506,13 +501,43 @@ final class Army {
                 fp.setDeltaMovement(0.0, fp.getDeltaMovement().y, 0.0);
                 continue;
             }
-            /* 吃掉已经走过的路径点 */
+            if (g.path == null) {
+                PathFinder.Result pr = PathFinder.findDetailed(fp.level(),
+                        BlockPos.containing(fp.getX(), fp.getY(), fp.getZ()),
+                        new BlockPos((int) Math.floor(g.x), (int) Math.floor(g.y), (int) Math.floor(g.z)),
+                        8000);
+                g.path = pr.path;
+                g.idx = 0;
+                g.nodesVisited = pr.nodesVisited;
+                g.pathReason = pr.reason;
+                g.lastX = fp.getX(); g.lastZ = fp.getZ(); g.lastProgressAt = now;
+                if (st != null) {
+                    st.pathNodes = g.path.size();
+                    st.nodesVisited = pr.nodesVisited;
+                    st.repaths = g.repaths;
+                }
+                if ("already_there".equals(pr.reason)) {
+                    finishWalk(name, g, "arrived", "已在目标位置");
+                    fp.setDeltaMovement(0.0, fp.getDeltaMovement().y, 0.0);
+                    continue;
+                }
+                if (g.path.isEmpty()) {
+                    String why = pr.truncated
+                            ? "A* 在 8000 个节点内找不到可行路径（node_limit）"
+                            : "A* 找不到可行路径（" + pr.reason + "，访问 " + pr.nodesVisited + " 节点）";
+                    finishWalk(name, g, "failed", why);
+                    fp.setDeltaMovement(0.0, fp.getDeltaMovement().y, 0.0);
+                    continue;
+                }
+            }
+            /* 吃掉已经走过的路径点；如果越界（重算后路径变短）立即回到末尾并重算 */
+            if (g.idx > g.path.size()) g.idx = 0;
             while (g.idx < g.path.size()) {
                 BlockPos wp0 = g.path.get(g.idx);
                 double wdx = wp0.getX() + 0.5 - fp.getX();
                 double wdz = wp0.getZ() + 0.5 - fp.getZ();
                 double wh = Math.sqrt(wdx * wdx + wdz * wdz);
-                if (wh <= 0.75 && Math.abs(wp0.getY() - fp.getY()) <= 1.2) { g.idx++; continue; }
+                if (wh <= 0.8 && Math.abs(wp0.getY() - fp.getY()) <= 1.2) { g.idx++; continue; }
                 break;
             }
             BlockPos wp = g.idx < g.path.size() ? g.path.get(g.idx) : null;
@@ -520,13 +545,18 @@ final class Army {
             double tz = wp != null ? wp.getZ() + 0.5 : g.z;
             double dx = tx - fp.getX(), dz = tz - fp.getZ();
             double horiz = Math.sqrt(dx * dx + dz * dz);
+            double waypointHoriz = horiz;
             float walkYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
             /* 正常步行：不保留战斗/追击遗留的疾跑状态，身体和头一起转向路径点。 */
             fp.setSprinting(false);
             fp.setYRot(walkYaw);
             fp.setYBodyRot(walkYaw);
             fp.setYHeadRot(walkYaw);
-            if (wp != null && wp.getY() > fp.getY() + 0.6 && fp.onGround()) {
+            /* 只在接近需要抬高的路径点或真的被水平挡住时起跳，不再从远处提前跳 */
+            boolean stepUp = wp != null && wp.getY() > fp.getY() + 0.45 && waypointHoriz <= 1.8;
+            boolean blocked = fp.horizontalCollision && wp != null
+                    && wp.getY() >= fp.getY() - 0.1 && waypointHoriz <= 2.4;
+            if (fp.onGround() && (stepUp || blocked)) {
                 fp.jumpFromGround();
             }
             /* 0.215 格/tick ≈ 原版步行速度；0.16 会被看成“疾跑却走得很慢”的异常状态。 */
@@ -538,21 +568,25 @@ final class Army {
             if (st != null) {
                 st.remaining = finalDist;
                 st.updatedAt = now;
+                st.repaths = g.repaths;
+                st.nodesVisited = g.nodesVisited;
             }
-            /* 每 2 秒核对一次“真的在前进”；连续 6 秒几乎没动 → 重算一次路，再不行如实失败 */
-            if (now - g.lastProgressAt >= 2000L) {
+            /* 每秒核对一次“真的在前进”；连续 2 秒几乎没动 → 重算一次路，再不行如实失败 */
+            if (now - g.lastProgressAt >= 1000L) {
                 double moved = Math.hypot(fp.getX() - g.lastX, fp.getZ() - g.lastZ);
-                if (moved < 0.25) {
+                if (moved < 0.15) {
                     g.stuck++;
-                    if (g.stuck >= 3) {
-                        if (g.repaths < 2) {
+                    if (g.stuck >= 2) {
+                        if (g.repaths < 3) {
                             g.repaths++;
                             g.stuck = 0;
-                            g.path = null;   /* 下一 tick 重算 */
+                            g.path = null;   /* 下一 tick 重算，g.idx 在重算处归零 */
+                            g.idx = 0;
                             if (st != null) st.reason = "被挡住，重算路径（第 " + g.repaths + " 次）";
                         } else {
                             finishWalk(name, g, "failed",
-                                    "连续 6 秒没有前进，判定卡住（已重算 " + g.repaths + " 次）");
+                                    "连续卡住未前进（已重算 " + g.repaths + " 次，原因 "
+                                            + (g.pathReason == null ? "" : g.pathReason) + "）");
                             fp.setDeltaMovement(0.0, fp.getDeltaMovement().y, 0.0);
                             continue;
                         }
@@ -1637,6 +1671,9 @@ final class Army {
         p.attack(target);
         p.resetAttackStrengthTicker();
         p.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+        RewardSystem.recordDamageDealt(p.getGameProfile().name(),
+                Math.max(0, before - target.getHealth()),
+                before > 0 && (target.isDeadOrDying() || target.getHealth() <= 0));
         DuelKit.recordAttack(p.getGameProfile().name(),
                 target.getHealth() < before - 0.01F || target.isDeadOrDying());
         /* W-tap：打完这一刀先松开冲刺，下一拍再按；不是一直顶着冲刺砍。 */
@@ -3393,8 +3430,13 @@ final class Army {
                 if (fp.distanceToSqr(e) > MELEE_RANGE * MELEE_RANGE) return;
                 if (!fp.hasLineOfSight(e)) return;
                 fp.lookAt(EntityAnchorArgument.Anchor.EYES, e.getEyePosition());
+                float before = e instanceof net.minecraft.world.entity.LivingEntity le ? le.getHealth() : 0f;
                 fp.attack(e);
                 fp.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+                if (e instanceof net.minecraft.world.entity.LivingEntity le) {
+                    RewardSystem.recordDamageDealt(fakeName, Math.max(0, before - le.getHealth()),
+                            before > 0 && (le.isDeadOrDying() || le.getHealth() <= 0));
+                }
                 hit[0] = true;
             } catch (Throwable ignored) {
             } finally {

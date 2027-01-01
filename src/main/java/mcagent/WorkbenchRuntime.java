@@ -43,6 +43,11 @@ final class WorkbenchRuntime {
 
     static String run(AgentControl c, String fakeOpt, String script, String label,
                       int ms, Object argsObj, String jobId) {
+        return run(c, fakeOpt, script, label, ms, argsObj, jobId, null);
+    }
+
+    static String run(AgentControl c, String fakeOpt, String script, String label,
+                      int ms, Object argsObj, String jobId, String rewardRoundId) {
         long t0 = System.currentTimeMillis();
         int budgetMs = ms <= 0 ? DEFAULT_MS : Math.max(500, Math.min(MAX_MS, ms));
         String fake = fakeOpt == null || fakeOpt.isBlank() ? null : fakeOpt.trim();
@@ -97,7 +102,7 @@ final class WorkbenchRuntime {
         if (err == null) {
             try {
                 LuaTable mc = fake != null ? LuaApi.build(c, fake, log) : new LuaTable();
-                attach(mc, c, log, deadline, argsTable, fake);
+                attach(mc, c, log, deadline, argsTable, fake, rewardRoundId);
                 g.set("mc", mc);
             } catch (Throwable t) {
                 err = "构建 mc API 失败: " + t;
@@ -142,7 +147,7 @@ final class WorkbenchRuntime {
     }
 
     private static void attach(LuaTable mc, AgentControl c, ScriptLog log, long deadline,
-                               LuaTable argsTable, String fake) {
+                               LuaTable argsTable, String fake, String rewardRoundId) {
         mc.set("log", new VarArgFunction() {
             @Override
             public Varargs invoke(Varargs a) {
@@ -227,6 +232,30 @@ final class WorkbenchRuntime {
                 log.add("cmd: " + s);
                 String r = c.runCommandAsServer(s);
                 return LuaValue.valueOf(r == null ? "" : r);
+            }
+        });
+
+        /* 本轮奖励/惩罚：mc.reward(delta, note?) 追加手调分，mc.outcome(ok, note?) 标记目标成败 */
+        mc.set("reward", new VarArgFunction() {
+            @Override
+            public Varargs invoke(Varargs a) {
+                if (rewardRoundId == null) return LuaValue.FALSE;
+                double delta = a.arg(1).checkdouble();
+                String note = a.narg() >= 2 && !a.arg(2).isnil() ? a.arg(2).tojstring() : "";
+                boolean ok = RewardSystem.addManual(rewardRoundId, delta, note);
+                log.add("reward " + (ok ? "ok" : "miss") + ": " + delta + (note.isEmpty() ? "" : " (" + note + ")"));
+                return LuaValue.valueOf(ok);
+            }
+        });
+        mc.set("outcome", new VarArgFunction() {
+            @Override
+            public Varargs invoke(Varargs a) {
+                if (rewardRoundId == null) return LuaValue.FALSE;
+                boolean ok = a.arg(1).checkboolean();
+                String note = a.narg() >= 2 && !a.arg(2).isnil() ? a.arg(2).tojstring() : "";
+                boolean set = RewardSystem.setOutcome(rewardRoundId, ok, note);
+                log.add("outcome " + (set ? "ok" : "miss") + ": " + ok + (note.isEmpty() ? "" : " (" + note + ")"));
+                return LuaValue.valueOf(set);
             }
         });
     }

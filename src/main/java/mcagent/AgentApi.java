@@ -116,7 +116,8 @@ final class AgentApi {
     private static final java.util.Set<String> READ_ONLY = java.util.Set.of(
             "/help", "/routes", "/status", "/players", "/who", "/inv", "/scan", "/index", "/near", "/army/status", "/", "/panel",
             "/workbench", "/workbench/status", "/workbench/guide", "/workbench/files", "/workbench/file",
-            "/workbench/jobs", "/workbench/job");
+            "/workbench/jobs", "/workbench/job",
+            "/reward", "/reward/guide", "/reward/status", "/reward/active", "/reward/rounds");
 
     private AgentApi() {
     }
@@ -136,6 +137,10 @@ final class AgentApi {
             /* 模型工作台 / 连接器：/workbench/* 统一由 ModelWorkbench 处理 */
             if (path.equals("/workbench") || path.startsWith("/workbench/")) {
                 return ModelWorkbench.INSTANCE.handle(method, path, q, body);
+            }
+            /* 奖励/惩罚机制：/reward/* 统一由 RewardSystem 处理 */
+            if (path.equals("/reward") || path.startsWith("/reward/")) {
+                return RewardSystem.handle(method, path, q, body);
             }
             switch (path) {
 
@@ -242,6 +247,8 @@ final class AgentApi {
                                     "/workbench", "/workbench/status", "/workbench/guide", "/workbench/files",
                                     "/workbench/file", "/workbench/save", "/workbench/run",
                                     "/workbench/jobs", "/workbench/job",
+                                    "/reward", "/reward/guide", "/reward/start", "/reward/finish",
+                                    "/reward/status", "/reward/active", "/reward/rounds",
                                     "/effect", "/item", "/enchant", "/cmd/page", "/summon",
                                     "/scanvolume", "/geom", "/geom/undo", "/geom/status", "/schemimport",
                                     "/file/list", "/file/read", "/file/write", "/file/zip",

@@ -36,6 +36,13 @@
 
 完整契约见 [docs/WORKBENCH.md](docs/WORKBENCH.md)，示例见 [examples/workbench/demo.lua](examples/workbench/demo.lua)。
 
+### 实时寻路与奖励机制（实验性，2027-01-01 追加）
+
+- 实时反馈的走路/追人/绕障碍仍由模组自带的 Java 寻路完成，不交给模型现场写脚本；本轮补充了寻路诊断（访问节点数、失败原因）、8 邻域孤立快速失败、危险方块邻近代价、单次寻路可站缓存，以及卡住自动重算（每秒检查、连续 2 次卡住重算、最多 3 次后如实失败）。细节见 [docs/WORKBENCH.md](docs/WORKBENCH.md)。
+- 新增 `/reward/*` 奖励/惩罚机制：每轮任务输出 `reward.score`、`reward.sign`（positive/negative/neutral）、`reward.components` 与 `reward.metrics`，让模型明确本轮是正收益还是负收益；工作台 `/workbench/run` 默认自动包一轮，结果附带 `reward` 对象。
+- 权重为初始版本（伤害/受伤/击杀/死亡/目标成败/进度/时间/手动分），可用脚本 `mc.reward` / `mc.outcome` 或 `/reward/start`、`/reward/finish` 显式控制。
+- **验证边界**：目前只做了 Java 编译与 `RewardSystem` / 工作台奖励函数的无头冒烟测试；寻路与奖励**尚未在游戏内实机验证**，权重也未经过实战调参。
+
 ## 环境要求
 
 - Minecraft Java Edition 26.2
