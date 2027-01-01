@@ -6,7 +6,7 @@
 > 已知未完成项和局限见 [STATUS.md](STATUS.md)。
 
 > **AI 制作声明：**
-> 本仓库的代码、脚本与文档由 **AI（豆包 Agent）辅助制作**：大量代码与文字由 AI 生成或整理，人类作者负责提出目标、审阅修改与做取舍。
+> 本仓库的代码、脚本与文档由 **AI 辅助制作**：使用豆包工作客户端内的 **DeepSeek-V4.1 flash 1017** 和 **DeepSeek-V4.1 flash 1214**，以及部分通过 DeepSeek Harness 调用的 **DeepSeek 官方 API 的 DeepSeek-V4.1 flash 1017**。大量代码与文字由 AI 生成或整理，人类作者负责提出目标、审阅修改与做取舍。
 > AI 生成内容可能存在错误、遗漏、过时信息或不一致之处，使用者需要自行审阅并承担使用风险。
 
 一个在 Minecraft 26.2 的 Fabric 客户端中运行的实验性模组原型。它尝试通过本机 HTTP 接口和游戏内聊天入口控制 Carpet 假人，并提供可选的脚本与模型后端接口。项目没有经过完整验证，请把它当作“可以拿来研究和继续开发的原型”，而不是成熟可用的产品。
@@ -85,7 +85,7 @@ src/main/resources/     Fabric 模组元数据与 Mixin 配置
 
 ## AI 制作声明
 
-- 本项目的源代码、脚本与文档由 **AI（豆包 Agent）辅助制作**，并非全部由人类逐行原创。
+- 本项目的源代码、脚本与文档由 **AI 辅助制作**，并非全部由人类逐行原创：使用豆包工作客户端内的 **DeepSeek-V4.1 flash 1017** 和 **DeepSeek-V4.1 flash 1214**，以及部分通过 DeepSeek Harness 调用的 **DeepSeek 官方 API 的 DeepSeek-V4.1 flash 1017**。
 - 人类作者负责提出需求、确定方向、审阅修改并决定是否保留 AI 产出。
 - 发布者不对 AI 生成内容的正确性、完整性或适用范围作保证；如发现错误，欢迎通过 Issue 指出。
 
@@ -101,5 +101,5 @@ src/main/resources/     Fabric 模组元数据与 Mixin 配置
 `MC Agent Bridge` is an **experimental, work-in-progress** Fabric mod prototype for Minecraft 26.2.
 It exposes a local HTTP interface for controlling Carpet fake players and includes optional script/model hooks.
 It is **not complete, not fully tested, and not production-ready**. Use only in an isolated test world.
-Code and documentation were **produced with AI assistance** (Doubao Agent); review before use.
+Code and documentation were **produced with AI assistance** (DeepSeek-V4.1 flash 1017 and DeepSeek-V4.1 flash 1214 via the Doubao Work client, and DeepSeek-V4.1 flash 1017 via the DeepSeek official API inside DeepSeek Harness); review before use.
 Licensed under MIT; see [NOTICE.md](NOTICE.md) for third-party notices.
