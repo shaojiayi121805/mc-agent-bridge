@@ -9,7 +9,7 @@
 > 本仓库的代码、脚本与文档由 **AI 辅助制作**：使用豆包工作客户端内的 **DeepSeek-V4.1 flash 1017** 和 **DeepSeek-V4.1 flash 1214**，以及部分通过 DeepSeek Harness 调用的 **DeepSeek 官方 API 的 DeepSeek-V4.1 flash 1017**。大量代码与文字由 AI 生成或整理，人类作者负责提出目标、审阅修改与做取舍。
 > AI 生成内容可能存在错误、遗漏、过时信息或不一致之处，使用者需要自行审阅并承担使用风险。
 
-一个在 Minecraft 26.2 的 Fabric 客户端中运行的实验性模组原型。当前方向是把模组做成**模型的工作台与连接器**：模组负责提供受控的脚本工作区、受限 Lua 运行时、通用能力桥、任务日志以及 HTTP / MCP 接口；具体战斗、建造等适配逻辑尽量交给模型现场写 Lua 代码解决，而不是继续在 Java 里堆硬编码战术模块。旧的 combat / army 模块接口仍保留作兼容。项目没有经过完整验证，请把它当作“可以拿来研究和继续开发的原型”，而不是成熟可用的产品。
+一个在 Minecraft 26.2 的 Fabric 客户端中运行的实验性模组原型。当前方向是把模组做成**模型的工作台与连接器**：模组负责提供受控的脚本工作区、受限 Lua 运行时、通用能力桥、任务日志以及 HTTP / MCP 接口；具体战斗、建造等适配逻辑尽量交给模型现场写 Lua 代码解决。项目原有的硬编码战斗/军团模块、旧 Agent 模块与本地小模型接入已在 2027-01-01 移除，只保留一个 OpenAI 兼容的云端大模型 API 配置。项目没有经过完整验证，请把它当作“可以拿来研究和继续开发的原型”，而不是成熟可用的产品。
 
 ## 当前状态
 
@@ -32,7 +32,7 @@
 - `GET /workbench/job?id=...` / `GET /workbench/jobs`：查看运行结果与日志
 - MCP 端（`POST /mcp`）新增对应的 `mc_workbench_*` 工具
 - 工作台脚本里可用 `mc.call("能力名", {...})` 调任意类型化能力、`mc.get("/路由", {...})` 查状态、`mc.cmd("命令")` 执行服务端命令、`mc.log(...)` 写日志
-- 旧 `/module/*`、`/combat`、`/army` 等保留兼容，但新任务优先走工作台
+- 旧 `/module/*`、`/combat`、`/army` 等接口已移除，复杂适配统一走工作台；仅保留 `/hit` 等基础原语与 `mc.attack` 简易攻击
 
 完整契约见 [docs/WORKBENCH.md](docs/WORKBENCH.md)，示例见 [examples/workbench/demo.lua](examples/workbench/demo.lua)。
 
@@ -42,6 +42,13 @@
 - 新增 `/reward/*` 奖励/惩罚机制：每轮任务输出 `reward.score`、`reward.sign`（positive/negative/neutral）、`reward.components` 与 `reward.metrics`，让模型明确本轮是正收益还是负收益；工作台 `/workbench/run` 默认自动包一轮，结果附带 `reward` 对象。
 - 权重为初始版本（伤害/受伤/击杀/死亡/目标成败/进度/时间/手动分），可用脚本 `mc.reward` / `mc.outcome` 或 `/reward/start`、`/reward/finish` 显式控制。
 - **验证边界**：目前只做了 Java 编译与 `RewardSystem` / 工作台奖励函数的无头冒烟测试；寻路与奖励**尚未在游戏内实机验证**，权重也未经过实战调参。
+
+### 移除战斗模型与本地小模型（2027-01-01，实验性）
+
+- 移除了项目自带的战斗/军团/旧 Agent 模块源码（`Combat*`、`Army*`、`Arena`、`Kit`、`SkillBook`、`ModuleRegistry` 等 35 个 Java 文件）及对应 `/fight`、`/brain`、`/army/*`、`/combat/*`、`/module/*` 等路由与工具。
+- 实时寻路行走部分从 `Army.java` 抽出为 `WalkController.java`，`/walk` 与 Lua `mc.walk` 保持不变；保留 `/hit` 单次攻击原语，并为 Lua 新增不追击的 `mc.attack(target, 秒)` 基础攻击实现。
+- 模型配置只保留一个 OpenAI 兼容云端 API：`brain.apiKey`、`brain.baseUrl`、`brain.apiModel`（默认 DeepSeek）。F9 设置界面只保留云端 API Key 输入框；旧的本机 Ollama、本地小模型、模型档位、`brain.decisionModel` / `brain.microModel`、`/tier` 等均已移除；`/brainask` 改为只验证云端 API 问答链路。
+- 验证边界：Java 编译通过（31 个源文件含 mixin），无头冒烟验证了配置默认值、未填 Key 报错、`/help` 路由清单与已移除路由返回错误；奖励系统旧冒烟回归通过。**本轮改动尚未在 Minecraft 游戏内实机验证。**
 
 ## 环境要求
 

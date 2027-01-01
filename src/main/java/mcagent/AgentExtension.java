@@ -120,10 +120,8 @@ class AgentExtension implements CarpetExtension {
 
     @Override
     public void onTick(MinecraftServer server) {
-        Army.onServerTick(server);
-        Kit.onServerTick(server);
+        WalkController.onServerTick(server);
         RewardSystem.onServerTick(server);
-        ModuleRegistry.INSTANCE.onServerTick(server);
     }
 
     @Override

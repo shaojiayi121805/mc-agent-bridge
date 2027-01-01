@@ -72,21 +72,8 @@ final class CapabilityRegistry {
                 Set.of("text"), Set.of("text", "as"));
         add("command", "以服务端权限执行命令", "{\"c\":\"string\"}", "dangerous", "/cmd",
                 Set.of("c"), Set.of("c"));
-        add("module_list", "列出 Agent 模块", "{}", "module", "module:list", Set.of(), Set.of());
-        add("module_get", "查看单个模块", "{\"id\":\"string\"}", "module", "module:get",
-                Set.of("id"), Set.of("id"));
-        add("module_save", "保存/覆盖 Lua 模块", "{\"id\":\"string\",\"name\":\"string?\",\"version\":\"string?\",\"kind\":\"combat|tool|observer?\",\"source\":\"string\"}",
-                "module", "module:save", Set.of("id", "source"),
-                Set.of("id", "name", "version", "kind", "source", "description"));
-        add("module_enable", "启用/停用模块", "{\"id\":\"string\",\"enabled\":\"true|false\"}", "module", "module:enable",
-                Set.of("id", "enabled"), Set.of("id", "enabled"));
-        add("module_select", "选择战斗模块", "{\"id\":\"string\"}", "module", "module:select",
-                Set.of("id"), Set.of("id"));
-        add("module_test", "用固定 fixture 自测模块", "{\"id\":\"string\"}", "module", "module:test",
-                Set.of("id"), Set.of("id"));
-        add("module_selftest", "模块运行时自检", "{}", "module", "module:selftest", Set.of(), Set.of());
 
-        /* 模型工作台：现场写 Lua -> 运行 -> 读日志；优先于旧的硬编码战斗模块 */
+        /* 模型工作台：现场写 Lua -> 运行 -> 读日志 */
         add("workbench_status", "工作台状态（目录/脚本数/运行中任务）", "{}", "read", "/workbench/status",
                 Set.of(), Set.of());
         add("workbench_guide", "模型工作台使用说明（写代码前先读）", "{}", "read", "/workbench/guide",
@@ -192,21 +179,6 @@ final class CapabilityRegistry {
             if (!c.allowed.contains(k)) {
                 return err("能力 " + name + " 不接受参数: " + k);
             }
-        }
-        if (c.route.startsWith("module:")) {
-            String op = c.route.substring("module:".length());
-            return switch (op) {
-                case "list" -> ModuleRegistry.INSTANCE.listJson();
-                case "get" -> ModuleRegistry.INSTANCE.getJson(a.get("id"));
-                case "save" -> ModuleRegistry.INSTANCE.save(a.get("id"), a.get("name"), a.get("version"),
-                        a.get("kind"), a.get("source"), a.get("description"));
-                case "enable" -> ModuleRegistry.INSTANCE.enable(a.get("id"),
-                        "true".equalsIgnoreCase(a.get("enabled")) || "1".equals(a.get("enabled")));
-                case "select" -> ModuleRegistry.INSTANCE.selectCombat(a.get("id"));
-                case "test" -> ModuleRegistry.INSTANCE.test(a.get("id"));
-                case "selftest" -> ModuleRegistry.INSTANCE.selftest();
-                default -> err("未实现的模块能力: " + op);
-            };
         }
         Map<String, String> q = new LinkedHashMap<>(a);
         return AgentApi.dispatch("GET", c.route, q, "");

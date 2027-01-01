@@ -168,7 +168,8 @@ final class LuaApi {
         t.set("attack", new TwoArgFunction() {
             @Override
             public LuaValue call(LuaValue target, LuaValue sec) {
-                String r = c.fightLoop(fake, target.checkjstring(), Math.max(1, Math.min(60, sec.optint(5))));
+                String r = c.attackTarget(fake, target.checkjstring(),
+                        Math.max(1, Math.min(60, sec.optint(5))));
                 if (!ok(r)) { log.add("attack(" + target + ") 失败: " + r); return LuaValue.FALSE; }
                 double hits = num(r, "hits", 0);
                 double dmg = num(r, "damage", 0);

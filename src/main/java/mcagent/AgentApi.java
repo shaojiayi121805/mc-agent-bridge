@@ -114,7 +114,7 @@ final class AgentApi {
     static volatile boolean allowControl = true;
 
     private static final java.util.Set<String> READ_ONLY = java.util.Set.of(
-            "/help", "/routes", "/status", "/players", "/who", "/inv", "/scan", "/index", "/near", "/army/status", "/", "/panel",
+            "/help", "/routes", "/status", "/players", "/who", "/inv", "/scan", "/index", "/near", "/", "/panel",
             "/workbench", "/workbench/status", "/workbench/guide", "/workbench/files", "/workbench/file",
             "/workbench/jobs", "/workbench/job",
             "/reward", "/reward/guide", "/reward/status", "/reward/active", "/reward/rounds");
@@ -125,7 +125,6 @@ final class AgentApi {
     public static String dispatch(String method, String path, Map<String, String> q, String body) {
         /* 能力清单不依赖世界实例，离线/只读也能查 */
         if ("/capabilities".equals(path)) return CapabilityRegistry.INSTANCE.listJson();
-        if ("/modules".equals(path)) return ModuleRegistry.INSTANCE.listJson();
         AgentControl c = AgentControl.INSTANCE;
         try {
             boolean writeFileRoute = "/workbench/file".equals(path) && !"GET".equalsIgnoreCase(method);
@@ -150,7 +149,7 @@ final class AgentApi {
                         return Json.obj("ok", "true",
                                 "protocol", "MCP 2024-11-05（JSON-RPC 2.0 over HTTP）",
                                 "usage", "POST JSON-RPC 到本路径：initialize / tools/list / tools/call",
-                                "tools", "18");
+                                "tools", "21");
                     }
                     return McpServer.handle(body);
                 }
@@ -166,42 +165,6 @@ final class AgentApi {
                     a.remove("name");
                     return CapabilityRegistry.INSTANCE.call(cap, a);
                 }
-
-                case "/modules":
-                    return ModuleRegistry.INSTANCE.listJson();
-
-                case "/module":
-                    return ModuleRegistry.INSTANCE.getJson(pick(q, "id", null));
-
-                case "/module/save": {
-                    String id = pick(q, "id", Json.field(body, "id"));
-                    String name = pick(q, "name", Json.field(body, "name"));
-                    String version = pick(q, "version", Json.field(body, "version"));
-                    String kind = pick(q, "kind", Json.field(body, "kind"));
-                    String source = pick(q, "source", Json.field(body, "source"));
-                    String desc = pick(q, "description", Json.field(body, "description"));
-                    return ModuleRegistry.INSTANCE.save(id, name, version, kind, source, desc);
-                }
-
-                case "/module/enable": {
-                    String id = pick(q, "id", Json.field(body, "id"));
-                    String en = pick(q, "enabled", Json.field(body, "enabled"));
-                    return ModuleRegistry.INSTANCE.enable(id,
-                            "true".equalsIgnoreCase(en) || "1".equals(en));
-                }
-
-                case "/module/select":
-                    return ModuleRegistry.INSTANCE.selectCombat(
-                            pick(q, "id", Json.field(body, "id")));
-
-                case "/module/test":
-                    return ModuleRegistry.INSTANCE.test(pick(q, "id", Json.field(body, "id")));
-
-                case "/module/selftest":
-                    return ModuleRegistry.INSTANCE.selftest();
-
-                case "/module/status":
-                    return ModuleRegistry.INSTANCE.statusJson();
 
                 /* 网页控制面板：浏览器打开 /panel 即用，只读页面本身不锁 */
                 case "/", "/panel": {
@@ -222,28 +185,18 @@ final class AgentApi {
                                     "/players", "/player", "/spawn", "/remove", "/action",
                                     "/mine", "/demolish", "/place", "/build",
                                     "/walk", "/walk/status", "/tp", "/tpto", "/lookat", "/useat",
-                        "/eat", "/locate", "/interact", "/unequip", "/survive", "/mlg",
+                                    "/eat", "/locate", "/interact", "/unequip", "/survive", "/mlg",
                                     "/who", "/hit", "/face",
-                                    "/fight", "/follow", "/wait", "/sandbox", "/lua", "/skills", "/skill", "/fish", "/hook", "/slot", "/inv", "/near", "/equip",
+                                    "/follow", "/wait", "/sandbox", "/lua", "/fish", "/hook", "/slot", "/inv", "/near", "/equip",
                                     "/give", "/dropout",
                                     "/chest", "/take", "/clearcontainer", "/index", "/find", "/memory", "/mark", "/note",
                                     "/scan", "/ray",
                                     "/craft", "/craftable", "/craftauto", "/smelt",
                                     "/schematics", "/schematic", "/schemcheck", "/schembuild",
                                     "/chat/inbox", "/chat/send", "/chat/clear",
-                                    "/agent", "/agentask", "/tier",
-                                    "/combat", "/combat/help", "/combat/random",
-                                    "/stylefight", "/brain", "/brainask", "/learn",
-                                    "/doctrine", "/manage", "/learning",
-                                    "/army", "/army/status", "/army/enable", "/army/plan", "/army/order",
-                                    "/army/supply", "/army/air", "/army/doctrine", "/army/report",
-                                    "/army/unit", "/army/formation", "/army/tactic", "/army/stratagem",
-                                    "/kit", "/arena",
-                                    "/selftest",
+                                    "/agent", "/agentask", "/brainask", "/selftest",
                                     "/mcp", "/panel",
                                     "/capabilities", "/capability",
-                                    "/modules", "/module", "/module/save", "/module/enable",
-                                    "/module/select", "/module/test", "/module/selftest", "/module/status",
                                     "/workbench", "/workbench/status", "/workbench/guide", "/workbench/files",
                                     "/workbench/file", "/workbench/save", "/workbench/run",
                                     "/workbench/jobs", "/workbench/job",
@@ -274,9 +227,8 @@ final class AgentApi {
                             "agentMaxSteps", String.valueOf(c.agentMaxSteps()),
                             "agentMaxTokens", String.valueOf(c.agentMaxTokens()),
                             "agentHistory", String.valueOf(BuiltinAgent.historySize()),
-                            "brainTier", Json.q(Brain.tier()),
-                            "brainModel", Json.q(Brain.tierModel()),
-                            "reasoner", Brain.reasonerActive() ? "true" : "false",
+                            "brainBaseUrl", Json.q(Brain.apiBase()),
+                            "brainModel", Json.q(Brain.model()),
                             "fakePlayers", Json.arr(fakeNames),
                             "fakeCount", String.valueOf(fakeNames.size()),
                             "lastChatAt", String.valueOf(c.lastChatAt()),
@@ -331,9 +283,6 @@ final class AgentApi {
                     return c.equipItem(name, item, pick(q, "target", "hotbar1"));
                 }
 
-                /* /fight?name=&target=&seconds=   ?tick 打的战斗循环（TPS 1~20 都成立）
-                 *   同步返回：打了几刻、命中几次、总伤害、打完剩余血?*/
-                /* /follow?name=&target=&seconds=   跟着某人走（不打） */
                 case "/follow": {
                     String name = pick(q, "name", null);
                     String target = pick(q, "target", null);
@@ -372,17 +321,6 @@ final class AgentApi {
                     return c.swapSlots(name, from, to);
                 }
 
-                /* /skills 列出技能包；/skill?name=xxx 取全文（11 个，对应 Numen 的知识包） */
-                case "/skills":
-                    return SkillBook.list();
-
-                case "/skill": {
-                    String name = pick(q, "name", null);
-                    if (name == null) return err("缺少参数 name，先用 /skills 看有哪些");
-                    return SkillBook.get(name);
-                }
-
-                /* /sandbox?name=&plan=&max=  受限脚本沙箱（walk/attack/follow/wait，分号分隔） */
                 /* /lua?name=&script=|file=&ms=   真 Lua 沙箱 */
                 case "/lua": {
                     String name = pick(q, "name", null);
@@ -396,23 +334,7 @@ final class AgentApi {
                     return c.sandbox(name, pick(q, "plan", ""), (int) dbl(q, "max", 12));
                 }
 
-                case "/fight": {
-                    String name = pick(q, "name", null);
-                    String target = pick(q, "target", null);
-                    if (name == null || target == null) return err("缺少参数 name 或 target");
-                    return c.fightLoop(name, target, (int) dbl(q, "seconds", 10));
-                }
-
-                /* /brain?name=&target=&seconds=&model=   本地模型(Ollama)驱动的战斗循环 */
-                case "/brain": {
-                    String name = pick(q, "name", null);
-                    String target = pick(q, "target", null);
-                    if (name == null || target == null) return err("缺少参数 name 或 target");
-                    return c.brainLoop(name, target, (int) dbl(q, "seconds", 20),
-                            pick(q, "model", null));
-                }
-
-                /* /brainask?model=&q=   只问模型不给动作，验证链路 */
+                /* /brainask?model=&q=   只问云端大模型、不动手，验证 API 链路 */
                 case "/brainask": {
                     return c.brainAsk(pick(q, "model", null), pick(q, "q", null), numParamSafe(q, "timeoutSec", 120));
                 }
@@ -422,8 +344,8 @@ final class AgentApi {
                  *
                  * 一次验三件事：
                  *   1) 服务端是否就绪（ready）
-                 *   2) 本地模型链路（brainOk / brainReply）
-                 *   3) 聊天链路（chatOk；会真的走 onPlayerChat 往游戏聊天回一条）
+                 *   2) 云端模型 API 链路（brainOk / brainReply）
+                 *   3) 聊天链路（chatOk；会真的往游戏聊天回一条）
                  * 任何一步抛异常都只记在对应字段里，不中断其它两步。
                  */
                 case "/selftest": {
@@ -480,209 +402,6 @@ final class AgentApi {
                             "agentRunning", BuiltinAgent.running() ? "true" : "false",
                             "chatOk", chatOk ? "true" : "false",
                             "at", String.valueOf(System.currentTimeMillis()));
-                }
-
-                /* ------------------ 性格战斗引擎 v1.0（2026-10-19）------------------ */
-                /* /learn   战斗学习表：每个风格打了多少、挨了多少、当前防守倾向 */
-                case "/learn": {
-                    return Json.obj("ok", "true", "learning", CombatCore.Learning.json(),
-                            "file", Json.q("mc-agent/combat-learning.txt"));
-                }
-
-                /* ------------------ 准则层 v12（2026-11-20）------------------ */
-                /* /doctrine?name=&style=&target=  风格/兵种/战术/世界/记忆/学习快照 */
-                case "/doctrine": {
-                    String name = pick(q, "name", null);
-                    if (name == null) return err("缺少参数 name");
-                    return c.doctrine(name, pick(q, "style", "SURVIVOR"), pick(q, "target", ""));
-                }
-
-                /* /manage?name=&drop=  背包管理建议；drop=true 才真的丢垃圾 */
-                case "/manage": {
-                    String name = pick(q, "name", null);
-                    if (name == null) return err("缺少参数 name");
-                    return c.manage(name, "true".equals(pick(q, "drop", "false")));
-                }
-
-                /* /learning  敌人画像 / 自身训练摘要（从落盘目录直读） */
-                case "/learning": {
-                    return c.learningInfo();
-                }
-
-                /* ------------------------------------------------------------------
-                 * 分层军团（军团 → 联邦 → 小队）：默认关，开了才动
-                 *   /army/status            看编制、职责、资源份额、各层姿态与报错
-                 *   /army/enable?on=true     开关（同时写回 config/mcagent.properties）
-                 *   /army/plan               立刻重排一轮（战略/联邦/小队）
-                 *   /army/order?objective=&target=&x=&y=&z=   给军团下任务、指定交战目标与锚点
-                 *   /army/supply?item=&count= 按职责权重发补给
-                 * ------------------------------------------------------------------ */
-                case "/army", "/army/status": {
-                    return Army.statusJson();
-                }
-                case "/army/enable": {
-                    String on = pick(q, "on", "true");
-                    boolean v = !("false".equalsIgnoreCase(on) || "0".equals(on)
-                            || "off".equalsIgnoreCase(on) || "no".equalsIgnoreCase(on));
-                    return Army.setEnabled(v);
-                }
-                case "/army/plan": {
-                    return Army.planNow();
-                }
-                case "/army/order": {
-                    return Army.order(pick(q, "objective", null), pick(q, "target", null),
-                            dbl(q, "x", Double.NaN), dbl(q, "y", Double.NaN), dbl(q, "z", Double.NaN));
-                }
-                case "/army/supply": {
-                    return Army.supply(pick(q, "item", null), (int) dbl(q, "count", 1));
-                }
-                /* /kit?target=_T1   顶配装备（鞘翅/满附魔甲/剑/长矛/烟花）+ 副手图腾锁 */
-                /* /arena?cx=&cz=&y=&size=   50×50 地板 + 四边 4 格围栏，显式落在主世界并回读校验 */
-                case "/arena": {
-                    return Arena.build((int) dbl(q, "cx", 1024), (int) dbl(q, "cz", 1024),
-                            (int) dbl(q, "y", 150), (int) dbl(q, "size", 50));
-                }
-                /* /army/air?on=1|0   假人是否允许自己起飞 */
-                case "/army/air": {
-                    return Army.setAirAuto(pick(q, "on", null), pick(q, "reset", null));
-                }
-                case "/kit": {
-                    return Kit.equip(pick(q, "target", null));
-                }
-                case "/army/doctrine": {
-                    return Army.doctrineJson();
-                }
-                case "/army/report": {
-                    return Army.report();
-                }
-                /* /army/unit?name=_J1   单兵血量/装备/角色，排障用 */
-                case "/army/unit": {
-                    return Army.unitInfo(pick(q, "name", null));
-                }
-                /* /army/formation?name=<队名/联邦名，留空=全军团>&f=WEDGE|LINE|...|clear */
-                case "/army/formation": {
-                    String f = pick(q, "f", null);
-                    if (f == null || f.isEmpty() || "clear".equalsIgnoreCase(f)) {
-                        return Army.clearFormation();
-                    }
-                    return Army.forceFormation(pick(q, "name", null), f);
-                }
-                /* /army/tactic?role=ASSAULT&name=PINCER；name=AUTO 解除 */
-                case "/army/tactic": {
-                    String name = pick(q, "name", null);
-                    if (name == null || name.isEmpty() || "AUTO".equalsIgnoreCase(name)) {
-                        return Army.clearTactic();
-                    }
-                    return Army.forceTactic(pick(q, "role", null), name);
-                }
-                /* /army/stratagem?role=ASSAULT&name=AVOID_STRONG；name=AUTO 解除 */
-                case "/army/stratagem": {
-                    String name = pick(q, "name", null);
-                    if (name == null || name.isEmpty() || "AUTO".equalsIgnoreCase(name)) {
-                        return Army.clearStratagem();
-                    }
-                    return Army.forceStratagem(pick(q, "role", null), name);
-                }
-
-                /* /combat/help   列出全部8种性格及其参数 */
-                case "/combat/help": {
-                    return Json.obj("ok", "true",
-                            "styles", CombatEngine.allStylesJson(),
-                            "params", Json.q("aggression,tradeHP,blockBias,coverBias,eatGate,"
-                                    + "desperation,ammoWeight,mobility,switchPatience,attritionBias,airAffinity,teamCoop"),
-                            "usage", Json.q("GET /combat?selfHp=&selfMaxHp=&targetHp=&targetMaxHp="
-                                    + "&distance=&losClear=1&style=RAGE&..."));
-                }
-
-                /* /combat/random?tick=   用tickCount取末两位做物理熵随机抽签 */
-                case "/combat/random": {
-                    long tick = (long) dbl(q, "tick", 0);
-                    CombatEngine.StyleParams sp = CombatEngine.randomStyle(tick);
-                    return Json.obj("ok", "true",
-                            "style", Json.q(sp.name),
-                            "desc", Json.q(sp.desc),
-                            "r", String.valueOf(tick % 100),
-                            "params", Json.obj(
-                                    "aggression", fmt(sp.aggression),
-                                    "tradeHP", fmt(sp.tradeHP),
-                                    "blockBias", fmt(sp.blockBias),
-                                    "coverBias", fmt(sp.coverBias),
-                                    "eatGate", fmt(sp.eatGate),
-                                    "desperation", fmt(sp.desperation),
-                                    "ammoWeight", fmt(sp.ammoWeight),
-                                    "mobility", fmt(sp.mobility),
-                                    "switchPatience", fmt(sp.switchPatience),
-                                    "attritionBias", fmt(sp.attritionBias),
-                                    "airAffinity", fmt(sp.airAffinity),
-                                    "teamCoop", fmt(sp.teamCoop)));
-                }
-
-                /* /combat?style=RAGE&selfHp=&selfMaxHp=&targetHp=&targetMaxHp=&distance=&losClear=1&...
-                 *   战场态势 + 性格参数 → 下一个动作 */
-                case "/combat": {
-                    CombatEngine.BattleSnapshot s = new CombatEngine.BattleSnapshot();
-                    s.targetName   = pick(q, "target", "enemy");
-                    s.selfName     = pick(q, "self", "self");
-                    s.selfHp       = dbl(q, "selfHp", 20);
-                    s.selfMaxHp    = dbl(q, "selfMaxHp", 20);
-                    s.targetHp     = dbl(q, "targetHp", 20);
-                    s.targetMaxHp  = dbl(q, "targetMaxHp", 20);
-                    s.distance     = dbl(q, "distance", 6);
-                    s.losClear     = !"0".equals(pick(q, "losClear", "1"));
-                    s.targetAirborne = "1".equals(pick(q, "targetAirborne", "0"));
-                    s.targetShield = "1".equals(pick(q, "targetShield", "0"));
-                    s.targetHealing= "1".equals(pick(q, "targetHealing", "0"));
-                    s.apple        = (int) dbl(q, "appleCount", 0);
-                    s.totem        = (int) dbl(q, "totemCount", 0);
-                    s.notch        = (int) dbl(q, "notchCount", 0);
-                    s.arrow        = (int) dbl(q, "arrowCount", 0);
-                    s.firework     = (int) dbl(q, "fireworkCount", 0);
-                    s.block        = (int) dbl(q, "blockCount", 0);
-                    s.pearl        = (int) dbl(q, "pearlCount", 0);
-                    s.bowCount     = (int) dbl(q, "bowCount", 0);
-                    s.flightOk     = "1".equals(pick(q, "flightOk", "0"));
-                    s.archeryOk    = "1".equals(pick(q, "archeryOk", "0"));
-                    s.blockOk      = "1".equals(pick(q, "blockOk", "0"));
-                    s.tps          = dbl(q, "tps", 20);
-                    s.night        = "1".equals(pick(q, "night", "0"));
-                    s.rain         = "1".equals(pick(q, "rain", "0"));
-                    s.cave         = "1".equals(pick(q, "cave", "0"));
-                    s.water        = "1".equals(pick(q, "water", "0"));
-                    s.hazard       = "1".equals(pick(q, "hazard", "0"));
-                    s.aerial       = "1".equals(pick(q, "aerial", "0"));
-                    s.alliesCount  = (int) dbl(q, "alliesCount", 1);
-                    s.enemiesCount = (int) dbl(q, "enemiesCount", 1);
-                    s.targetWeapon = pick(q, "targetWeapon", "");
-
-                    CombatEngine.StyleParams sp = CombatEngine.styleFromParam(pick(q, "style", null));
-                    if (sp == null) {
-                        // 未提供有效性格: 用 tick 物理抽签
-                        long tick = c.server() != null ? c.server().getTickCount() : 0L;
-                        sp = CombatEngine.randomStyle(tick);
-                    }
-
-                    CombatEngine.Decision d = CombatEngine.decide(s, sp);
-                    return Json.obj("ok", "true",
-                            "decision", Json.q(d.name()),
-                            "style", Json.q(sp.name),
-                            "params", Json.obj(
-                                    "aggression", fmt(sp.aggression),
-                                    "tradeHP", fmt(sp.tradeHP),
-                                    "blockBias", fmt(sp.blockBias),
-                                    "coverBias", fmt(sp.coverBias),
-                                    "eatGate", fmt(sp.eatGate),
-                                    "desperation", fmt(sp.desperation),
-                                    "ammoWeight", fmt(sp.ammoWeight),
-                                    "mobility", fmt(sp.mobility)));
-                }
-
-                /* /stylefight?name=&target=&seconds=&style=   按风格参数打（CombatEngine 决策） */
-                case "/stylefight": {
-                    String name = pick(q, "name", null);
-                    String target = pick(q, "target", null);
-                    if (name == null || target == null) return err("缺少参数 name 或 target");
-                    return c.styleFight(name, target, (int) dbl(q, "seconds", 10),
-                            pick(q, "style", null));
                 }
 
                 case "/spawn": {
@@ -1363,33 +1082,14 @@ final class AgentApi {
                             "maxSteps", String.valueOf(c.agentMaxSteps()),
                             "backend", Json.q(Brain.providerName()),
                             "key", Json.q(Brain.maskedKey()),
-                            "tier", Json.q(Brain.tier()),
-                            "model", Json.q(Brain.tierModel()),
+                            "baseUrl", Json.q(Brain.apiBase()),
+                            "model", Json.q(Brain.model()),
                             "lastSteps", String.valueOf(BuiltinAgent.lastSteps()),
                             "lastUser", Json.q(BuiltinAgent.lastUser()),
                             "lastReply", Json.q(BuiltinAgent.lastReply()),
                             "lastError", Json.q(BuiltinAgent.lastError()),
                             "trace", Json.q(BuiltinAgent.lastTrace()),
                             "history", String.valueOf(BuiltinAgent.historySize()));
-                }
-
-                /*
-                 * /tier            — 看当前档位
-                 * /tier?set=pro    — 切档（内存生效，重启回到配置文件的值）
-                 */
-                case "/tier": {
-                    String set = pick(q, "set", null);
-                    if (set == null) set = pick(q, "t", null);
-                    if (set != null && !set.trim().isEmpty()) {
-                        Brain.setTier(set);
-                    }
-                    return Json.obj(
-                            "ok", "true",
-                            "tier", Json.q(Brain.tier()),
-                            "model", Json.q(Brain.tierModel()),
-                            "reasoner", Brain.reasonerActive() ? "true" : "false",
-                            "note", Json.q(Brain.tierNote()),
-                            "howto", Json.q("GET /tier?set=eco|standard|pro|custom（只改内存，重启回配置）"));
                 }
 
                 /*
@@ -1532,8 +1232,4 @@ final class AgentApi {
         return Json.obj("ok", "false", "error", Json.q(message));
     }
 
-    /** 保留 2 位小数（与 CombatEngine.fmt 一致）。 */
-    private static String fmt(double v) {
-        return CombatEngine.fmt(v);
-    }
 }

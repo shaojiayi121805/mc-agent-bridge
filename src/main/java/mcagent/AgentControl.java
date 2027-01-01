@@ -125,13 +125,48 @@ final class AgentControl {
     private volatile int port = 25599;
     private volatile String chatPrefix = "<<";
     private volatile boolean echoInGame = true;
-    /** 本地推理服务地址与默认模型：来自 config/mcagent.properties（brain.url / brain.model）。 */
-    private volatile String brainUrl = Brain.url();
-    private volatile String brainModel = "qwen3:4B";
-    /** 可选：Ollama System One 决策模型（如 tev1 / nimble）；空 = 用普通聊天模型。 */
-    private volatile String brainDecisionModel = "";
-    /** 可选：只负责「撤退/继续」这一小战术的 0.8B 决策模型；空 = 关闭混合模式。 */
-    private volatile String brainMicroModel = "";
+    /** 行走/跟随的水平速度硬上限与加速度（原 CombatEngine 常量，战斗模型移除后留作基础移动钳制）。 */
+    private static final double MOVE_MAX_H = 0.28;
+    private static final double MOVE_ACCEL = 0.08;
+
+    /**
+     * 限速推进：只补“目标速度 − 当前速度”的差值，并把水平合速度夹在上限内。
+     * 用于基础跟随等动作，保留击退/爆炸等外部冲量。
+     */
+    private static void pushCapped(ServerPlayer fp, double vx, double vz, double maxSpeed) {
+        if (fp == null) return;
+        double max = Math.max(0.0, maxSpeed);
+        if (max <= 1e-9) return;
+        Vec3 cur = fp.getDeltaMovement();
+        double curH = Math.sqrt(cur.x * cur.x + cur.z * cur.z);
+        if (curH > max + 1e-6 && fp.hurtTime <= 0 && !fp.isFallFlying() && !fp.isInWater()) {
+            double scale = max / curH;
+            fp.setDeltaMovement(cur.x * scale, cur.y, cur.z * scale);
+            cur = fp.getDeltaMovement();
+            curH = max;
+        }
+        double wish = Math.sqrt(vx * vx + vz * vz);
+        if (wish <= 1e-9) return;
+        double target = Math.min(wish, max);
+        double ux = vx / wish;
+        double uz = vz / wish;
+        double curAlong = cur.x * ux + cur.z * uz;
+        if (curAlong >= target - 1e-9) return;
+        double add = Math.min(MOVE_ACCEL, target - curAlong);
+        double nx = cur.x + ux * add;
+        double nz = cur.z + uz * add;
+        double nH = Math.sqrt(nx * nx + nz * nz);
+        if (nH > max) {
+            double denom = nH - curH;
+            if (denom <= 1e-9) return;
+            add *= Math.max(0.0, Math.min(1.0, (max - curH) / denom));
+            nx = cur.x + ux * add;
+            nz = cur.z + uz * add;
+        }
+        if (add > 1e-6) fp.push(nx - cur.x, 0.0, nz - cur.z);
+    }
+
+    /** 云端大模型接口配置由 Brain 持有（只保留一个 OpenAI 兼容云端 API）。 */
     /**
      * agent 回路模式：
      *   builtin  —— 模组自己消费聊天、自己调模型、自己执行（默认，只需要一个 key）
@@ -184,30 +219,12 @@ final class AgentControl {
                 sb.append("# 是否把你发给 AI 的消息回显到聊天框\n");
                 sb.append("chat.echo=true\n");
                 sb.append("#\n");
-                sb.append("# ===== 推理后端：两种方式，二选一 =====\n");
-                sb.append("# 方式 A：本机 Ollama（不填 key 就走这条，零成本、断网可用）\n");
-                sb.append("brain.url=http://127.0.0.1:11434/api/chat\n");
-                sb.append("# /brain、/brainask 不指定 model 时的默认模型（要写本机 ollama list 里真有的名字）\n");
-                sb.append("brain.model=qwen3:4B\n");
-                sb.append("# 可选：Ollama System One 决策模型（如 tev1 / nimble）；留空 = 用普通聊天模型\n");
-                sb.append("# brain.decisionModel=tev1\n");
-                sb.append("# 可选：拆出来的「撤退/继续」小战术，交给 0.8B 决策模型；留空 = 关闭混合模式\n");
-                sb.append("# brain.microModel=tev1:0.8b\n");
-                sb.append("#\n");
-                sb.append("# 方式 B：云端 API —— 只要在 brain.apiKey 里填上你的 key，就会自动改走这条，不用装本地模型\n");
-                sb.append("#   任何 OpenAI 兼容的服务都行：DeepSeek / Moonshot / 智谱 / 硅基流动 / OpenAI ...\n");
-                sb.append("#   默认指向 DeepSeek；换厂商只改 brain.baseUrl 与 brain.apiModel\n");
+                sb.append("# ===== 云端大模型（只保留一个 OpenAI 兼容 API）=====\n");
+                sb.append("# 在 F9 设置界面里只填 API Key 即可；默认走 DeepSeek。\n");
+                sb.append("# 换厂商时改 brain.baseUrl 与 brain.apiModel（不要填本机 Ollama 地址）。\n");
                 sb.append("brain.apiKey=\n");
                 sb.append("brain.baseUrl=https://api.deepseek.com/v1\n");
                 sb.append("brain.apiModel=deepseek-chat\n");
-                sb.append("#\n");
-                sb.append("# ===== 模型档位：你自己选，不用动 apiModel =====\n");
-                sb.append("# eco      省钱：deepseek-chat，回答短，适合「放个方块」这种小事\n");
-                sb.append("# standard 默认：按上面的 brain.apiModel\n");
-                sb.append("# pro      会想：deepseek-reasoner，更会规划，但更贵更慢\n");
-                sb.append("# custom   完全按 brain.apiModel，不做映射\n");
-                sb.append("# 注：只有 baseUrl 指向 DeepSeek 时 eco/pro 才有内置映射；换厂商就自己写 brain.apiModel\n");
-                sb.append("brain.tier=standard\n");
                 sb.append("#\n");
                 sb.append("# ===== agent 回路：聊天框里叫 AI，谁来做「想」这件事 =====\n");
                 sb.append("# builtin  = 模组自己调模型、自己执行（默认，只需要上面一个 key，不用装任何外部程序）\n");
@@ -217,7 +234,6 @@ final class AgentControl {
                 sb.append("agent.maxTokens=900\n");
                 sb.append("# 一条消息最多几轮「模型→工具→模型」（1-12）\n");
                 sb.append("agent.maxSteps=6\n");
-                sb.append(Army.defaultConfigLines());
                 try (Writer w = new OutputStreamWriter(new FileOutputStream(f), StandardCharsets.UTF_8)) {
                     w.write(sb.toString());
                 }
@@ -243,29 +259,11 @@ final class AgentControl {
             String ec = p.getProperty("chat.echo");
             if (ec != null) echoInGame = Boolean.parseBoolean(ec.trim());
 
-            String bu = p.getProperty("brain.url");
-            if (bu != null && !bu.trim().isEmpty()) {
-                brainUrl = bu.trim();
-                Brain.setUrl(brainUrl);
-            }
-            String bm = p.getProperty("brain.model");
-            if (bm != null && !bm.trim().isEmpty()) brainModel = bm.trim();
-            String bdm = p.getProperty("brain.decisionModel");
-            brainDecisionModel = (bdm == null) ? "" : bdm.trim();
-            Brain.setDecisionModel(brainDecisionModel);
-            String bmm = p.getProperty("brain.microModel");
-            brainMicroModel = (bmm == null) ? "" : bmm.trim();
-
-            /* 云端 API：填了 brain.apiKey 就自动切到 OpenAI 兼容后端，不用装本地模型 */
+            /* 云端大模型：只保留一个 OpenAI 兼容 API，旧的 brain.url/provider/tier/decisionModel 等配置忽略。 */
             Brain.configure(
-                    p.getProperty("brain.provider"),
                     p.getProperty("brain.apiKey"),
                     p.getProperty("brain.baseUrl"),
                     p.getProperty("brain.apiModel"));
-            Brain.setTier(p.getProperty("brain.tier"));
-
-            /* 分层军团（军团→联邦→小队）：默认关，配置里开了才启动后台循环 */
-            Army.configure(p);
 
             /* agent 回路：默认由模组自己消费聊天，不再需要外部 harness */
             String am = p.getProperty("agent.mode");
@@ -294,14 +292,9 @@ final class AgentControl {
                 }
             }
 
-            McAgentMod.LOG.info("[mc-agent] 配置已加载：prefix='{}' port={} echo={} 后端={} {} key={} agent={}",
-                    chatPrefix, port, echoInGame, Brain.providerName(),
-                    Brain.useOpenAi() ? ("base=" + Brain.apiBase()) : ("url=" + brainUrl),
+            McAgentMod.LOG.info("[mc-agent] 配置已加载：prefix='{}' port={} echo={} 云端 base={} model={} key={} agent={}",
+                    chatPrefix, port, echoInGame, Brain.apiBase(), Brain.model(),
                     Brain.maskedKey(), agentMode);
-            String activeModel = Brain.useOpenAi() ? Brain.tierModel() : brainModel;
-            String activeNote = Brain.useOpenAi() ? Brain.tierNote() : "本机 Ollama，档位不生效，模型由 brain.model 决定";
-            McAgentMod.LOG.info("[mc-agent] 档位={} 模型={}（{}）",
-                    Brain.tier(), activeModel, activeNote);
         } catch (Throwable t) {
             McAgentMod.LOG.warn("[mc-agent] 读取配置失败，使用默认值", t);
         }
@@ -323,9 +316,9 @@ final class AgentControl {
         return chatPrefix;
     }
 
-    /** 供内置 agent 回路取：Ollama 分支要用的默认模型名。 */
+    /** 当前云端大模型名（由 Brain 统一持有配置）。 */
     public String brainModel() {
-        return brainModel;
+        return Brain.model();
     }
 
     public String agentMode() {
@@ -356,7 +349,7 @@ final class AgentControl {
             if (readonly) {
                 McAgentMod.LOG.warn("[mc-agent] 检测到 config/mcagent-readonly.txt：指挥接口只读，只保留查询类。");
             } else if (srv.isDedicatedServer()) {
-                McAgentMod.LOG.warn("[mc-agent] 专用服务器：指挥接口全开（假人 / 命令 / 军团都可用）。"
+                McAgentMod.LOG.warn("[mc-agent] 专用服务器：指挥接口全开（假人 / 命令 / 工作台都可用）。"
                         + "要改只读请在 config 下建 mcagent-readonly.txt 后重启。");
             }
         } catch (Throwable t) {
@@ -368,18 +361,6 @@ final class AgentControl {
             memory.bind(srv.getServerDirectory().toFile());
         } catch (Throwable t) {
             McAgentMod.LOG.warn("[mc-agent] 记忆初始化失败", t);
-        }
-        /* 绑定战斗学习的落盘位置（mc-agent/combat-learning.txt），开局就能 /learn 查到 */
-        try {
-            CombatCore.Learning.load(srv.getServerDirectory().toFile());
-        } catch (Throwable t) {
-            McAgentMod.LOG.warn("[mc-agent] 战斗学习初始化失败", t);
-        }
-        /* Agent 模块运行时：发现 mc-agent/modules，加载脚本战斗模块；失败只记录，不影响模板 */
-        try {
-            ModuleRegistry.INSTANCE.reload(srv, this);
-        } catch (Throwable t) {
-            McAgentMod.LOG.warn("[mc-agent] 模块注册表初始化失败", t);
         }
         /* 模型工作台：mc-agent/workbench/scripts 供模型现场写 Lua 并运行 */
         try {
@@ -402,12 +383,10 @@ final class AgentControl {
 
         if ("builtin".equals(agentMode)) {
             BuiltinAgent.start();
-            if (Brain.useOpenAi()) {
-                console("§a[mc-agent]§r 内置 agent：§e云端 " + Brain.providerName() + "§r，填的 key 已生效，不需要外部程序。");
+            if (Brain.hasApiKey()) {
+                console("§a[mc-agent]§r 内置 agent：§e云端 API 已配置§r（" + Brain.model() + "），不需要外部程序。");
             } else {
-                console("§c[mc-agent]§r 内置 agent：§e没填 brain.apiKey§r，现在走本机 Ollama（"
-                        + brainUrl + "，模型 " + brainModel + "）。");
-                console("§c[mc-agent]§r 想只填 key 就能用，去 config/mcagent.properties 填 brain.apiKey 再重启。");
+                console("§c[mc-agent]§r 内置 agent：§e还没填 brain.apiKey§r。请按 F9 在设置界面填云端 API Key，或编辑 config/mcagent.properties。");
             }
         } else {
             console("§7[mc-agent]§r agent 模式=external：收件箱留给外部程序，模组自己不起回路。");
@@ -418,17 +397,6 @@ final class AgentControl {
         BuiltinAgent.stop();
         ModelWorkbench.INSTANCE.stop();
         try { RewardSystem.stop(); } catch (Throwable ignored) {}
-        ModuleRegistry.INSTANCE.stop();
-        /*
-         * 退出存档时把本地 Ollama 模型也卸载。否则 keep_alive 会让 5.6GB
-         * 模型继续占着显卡，客户端都退了 GPU 还在跑。
-         */
-        try {
-            Brain.unloadLocalModel(brainModel);
-            Army.unloadModels();
-        } catch (Throwable t) {
-            McAgentMod.LOG.warn("[mc-agent] 卸载本地模型失败：{}", t.toString());
-        }
         /*
          * 【2026-11-28 修 P0-3：退出存档时把 HTTP 服务一起停掉】
          *
@@ -1427,10 +1395,10 @@ final class AgentControl {
      * 无路/失败会立刻解除标记，避免假人被永久冻住。
      */
     public String walkManual(String fakeName, int tx, int ty, int tz, int stepMs, int maxNodes) {
-        Army.markManualWalk(fakeName, 65000L);
+        WalkController.markManualWalk(fakeName, 65000L);
         String r = walkTo(fakeName, tx, ty, tz, stepMs, maxNodes);
         if (r != null && (r.contains("\"state\":\"failed\"") || r.contains("\"ok\":\"false\""))) {
-            Army.clearManualWalk(fakeName);
+            WalkController.clearManualWalk(fakeName);
         }
         return r;
     }
@@ -1484,7 +1452,7 @@ final class AgentControl {
                 return;
             }
             java.util.List<BlockPos> path = pr.path;
-            Army.submitWalkPath(fakeName, tx + 0.5, ty, tz + 0.5, path, stepMs);
+            WalkController.submitWalkPath(fakeName, tx + 0.5, ty, tz + 0.5, path, stepMs);
             outJson[0] = Json.obj("ok", "true", "walking", "true",
                     "nodes", String.valueOf(path.size()),
                     "nodesVisited", String.valueOf(pr.nodesVisited),
@@ -1501,17 +1469,17 @@ final class AgentControl {
 
     /** /walk/status：查最近一次 /walk 的真实结果（只读 volatile 字段，不排队到主线程）。 */
     public String walkStatus(String fakeName) {
-        return Army.walkStatusJson(fakeName);
+        return WalkController.walkStatusJson(fakeName);
     }
 
     /** /walk 同步等待后的结论（ok 只在真的到达时为 true）。 */
     public String walkResult(String fakeName) {
-        return Army.walkResultJson(fakeName);
+        return WalkController.walkResultJson(fakeName);
     }
 
     /** /walk 等待超时：把“还在走”写进状态。 */
     public void noteWalkWaitTimeout(String fakeName, long waitMs) {
-        Army.noteWalkWaitTimeout(fakeName, waitMs);
+        WalkController.noteWalkWaitTimeout(fakeName, waitMs);
     }
 
     /**
@@ -1918,6 +1886,89 @@ final class AgentControl {
                 "targetHealthBefore", Json.num(info[1]),
                 "targetHealthAfter", Json.num(info[2]),
                 "damage", Json.num(dealt));
+    }
+
+    /**
+     * 基础攻击原语（替代旧战斗循环）：在 seconds 秒内反复对目标出手，不追击、不逃跑。
+     * 目标可以是玩家名、生物自定义名、实体类型 id（如 zombie），需在 6 格内且有视线。
+     * Lua 的 mc.attack 与旧作战脚本走这里；奖励系统照常记伤害。
+     */
+    public String attackTarget(String fakeName, String targetName, int seconds) {
+        MinecraftServer srv = server;
+        if (srv == null) return Json.obj("ok", "false", "error", Json.q("服务器未就绪"));
+        if (findFake(fakeName) == null) return Json.obj("ok", "false", "error", Json.q("没有假人 " + fakeName));
+        int secs = Math.max(1, Math.min(60, seconds));
+        long until = System.currentTimeMillis() + secs * 1000L;
+        int hits = 0;
+        double total = 0;
+        String reason = "";
+        while (System.currentTimeMillis() < until) {
+            final String[] err = new String[1];
+            final double[] info = new double[3]; /* 0=距离 1=打前血 2=打后血 */
+            final boolean[] gone = new boolean[1];
+            String ce = call(() -> {
+                EntityPlayerMPFake fp = findFake(fakeName);
+                if (fp == null) { err[0] = "假人不在"; return; }
+                net.minecraft.world.entity.LivingEntity target = srv.getPlayerList().getPlayerByName(targetName);
+                if (target == null) {
+                    String want = targetName == null ? "" : targetName.toLowerCase(Locale.ROOT);
+                    var list = fp.level().getEntitiesOfClass(net.minecraft.world.entity.LivingEntity.class,
+                            fp.getBoundingBox().inflate(6.0), en -> {
+                                if (en == fp || !en.isAlive()) return false;
+                                String n = en.getName().getString();
+                                String id = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE
+                                        .getKey(en.getType()).toString();
+                                String path = id.contains(":") ? id.substring(id.indexOf(':') + 1) : id;
+                                return n.equalsIgnoreCase(targetName) || id.equalsIgnoreCase(targetName)
+                                        || path.equalsIgnoreCase(targetName)
+                                        || en.getType().getDescriptionId().equalsIgnoreCase(want);
+                            });
+                    final double[] best = {Double.MAX_VALUE};
+                    for (var en : list) {
+                        double d = en.distanceToSqr(fp);
+                        if (d < best[0]) { best[0] = d; target = en; }
+                    }
+                }
+                if (target == null) { err[0] = "6 格内找不到目标 " + targetName; return; }
+                if (target == fp) { err[0] = "目标就是它自己"; return; }
+                info[0] = Math.sqrt(fp.distanceToSqr(target));
+                if (info[0] > 6.0) { err[0] = "太远（超过 6 格）"; return; }
+                if (!canSee(fp, target)) { err[0] = "视线被方块挡住"; return; }
+                info[1] = target.getHealth();
+                fp.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
+                fp.attack(target);
+                fp.resetAttackStrengthTicker();
+                fp.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+                info[2] = target.getHealth();
+                gone[0] = target.isDeadOrDying() || info[2] <= 0;
+                RewardSystem.recordDamageDealt(fakeName, Math.max(0, info[1] - info[2]),
+                        info[1] > 0 && gone[0]);
+            }, 4000);
+            if (ce != null) { reason = ce; break; }
+            if (err[0] != null) {
+                if (hits == 0) return Json.obj("ok", "false", "error", Json.q(err[0]), "hits", String.valueOf(0),
+                        "damage", Json.num(0));
+                reason = err[0];
+                break;
+            }
+            double dealt = Math.max(0, info[1] - info[2]);
+            if (dealt > 0) { hits++; total += dealt; }
+            if (gone[0]) break;
+            try {
+                Thread.sleep(250L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                reason = "被中断";
+                break;
+            }
+        }
+        return Json.obj("ok", hits > 0 ? "true" : "false",
+                "fake", Json.q(fakeName),
+                "target", Json.q(targetName),
+                "hits", String.valueOf(hits),
+                "damage", Json.num(total),
+                "seconds", String.valueOf(secs),
+                "reason", Json.q(reason));
     }
 
     /**
@@ -4113,7 +4164,7 @@ final class AgentControl {
          *   - 负数会让 inflate 得到反向包围盒，实体查询结果不可预期；
          *   - 过大（比如 2000）等于一次把整张图的实体全拉出来。
          * NEAR_RADIUS_MAX 原来只有定义、没有任何引用，这次真正用上。 */
-        final double r = Math.max(1.0, Math.min((double) CombatEngine.Cfg.NEAR_RADIUS_MAX, radius));
+        final double r = Math.max(1.0, Math.min(16.0, radius));
 
         final List<String> out = new ArrayList<>();
         final List<Double> dist = new ArrayList<>();
@@ -4715,7 +4766,7 @@ final class AgentControl {
 
     /**
      * /sandbox?name=&plan=&max=  受限脚本沙箱。
-     * plan 用分号分隔，只认四种动作：walk:x,y,z / attack:目标,秒 / follow:目标,秒 / wait:秒。
+     * plan 用分号分隔，只认四种动作：walk:x,y,z / attack:目标[单次] / follow:目标,秒 / wait:秒。
      * 边界：步数上限 12、总时长 90 秒、只对已存在的假人生效、每步结果追加到 mc-agent/sandbox.log。
      * 任何一步失败立刻停下并回传已完成的前缀，不会带着错误继续跑。
      */
@@ -4780,16 +4831,21 @@ final class AgentControl {
                         }
                         break;
                     }
-                    case "attack":
+                    case "attack": {
+                        String[] p = arg.split(",");
+                        if (p.length < 1 || p[0].trim().isEmpty()) {
+                            return sandboxResult(fakeName, done, trace, act + " 需要目标名：" + arg);
+                        }
+                        result = attackPlayer(fakeName, p[0].trim());
+                        break;
+                    }
                     case "follow": {
                         String[] p = arg.split(",");
                         if (p.length < 1 || p[0].trim().isEmpty()) {
                             return sandboxResult(fakeName, done, trace, act + " 需要目标名：" + arg);
                         }
                         int secs = p.length > 1 ? (int) Double.parseDouble(p[1].trim()) : 5;
-                        result = act.equals("attack")
-                                ? fightLoop(fakeName, p[0].trim(), secs)
-                                : follow(fakeName, p[0].trim(), secs);
+                        result = follow(fakeName, p[0].trim(), secs);
                         break;
                     }
                     case "wait": {
@@ -4813,11 +4869,11 @@ final class AgentControl {
              * 否则沙箱会把空挥/跟丢当成成功，后面的步骤就在错误前提上继续跑。
              */
             if ("attack".equals(act)) {
-                java.util.regex.Matcher hm = java.util.regex.Pattern
-                        .compile("\"hits\":(\\d+)").matcher(result == null ? "" : result);
-                int hits = hm.find() ? Integer.parseInt(hm.group(1)) : 0;
-                if (hits <= 0) {
-                    return sandboxResult(fakeName, done, trace, "attack 没有造成任何命中：" + arg);
+                java.util.regex.Matcher dm = java.util.regex.Pattern
+                        .compile("\"damage\":\"?([0-9.]+)").matcher(result == null ? "" : result);
+                double dealt = dm.find() ? Double.parseDouble(dm.group(1)) : 0;
+                if (dealt <= 0) {
+                    return sandboxResult(fakeName, done, trace, "attack 没有造成任何伤害：" + arg);
                 }
             }
             if ("follow".equals(act)) {
@@ -4898,2167 +4954,44 @@ final class AgentControl {
         return LuaSandbox.run(this, fakeName, code, label, budget);
     }
 
-    public String fightLoop(String fakeName, String targetName, int seconds) {
-        MinecraftServer srv = server;
-        if (srv == null) return Json.obj("ok", "false", "error", Json.q("服务器未就绪"));
-        EntityPlayerMPFake fp = findFake(fakeName);
-        if (fp == null) return Json.obj("ok", "false", "error", Json.q("没有假人 " + fakeName));
-        int secs = Math.max(1, Math.min(30, seconds));
-        Survival.suppress(fp, secs * 1000L + 3000L);
-
-        final int[] c = new int[4];        /* 0=刻数 1=真命中 2=空挥/越界 3=无敌帧内跳过 */
-        final int[] noDmg = new int[1];    /* 挥了但被无敌帧吃掉，0 伤害 */
-        final double[] dmg = new double[1];
-        final String[] stop = new String[1];
-        long deadline = System.currentTimeMillis() + secs * 1000L;
-        int lastTick = -1;
-        final int[] lastHitTick = {-9999};   /* 只做统计记录：本接口按"每 tick 一刀"打，
-                                               伤害由无敌帧结算一次（见 10-05 实测：1 秒 21 次命中、
-                                               每次只结算一次伤害），不再人为加 13 tick 间隔 */
-        double lastHealth = -1;
-
-        while (System.currentTimeMillis() < deadline) {
-            int tick;
-            try { tick = srv.getTickCount(); } catch (Throwable t) { break; }
-            if (tick == lastTick) {
-                /* 这一格还没走完：不占用主线程，等下一格 */
-                try { Thread.sleep(5); } catch (InterruptedException ie) { break; }
-                continue;
-            }
-            lastTick = tick;
-            final double[] hp = new double[2];
-            final String[] err = new String[1];
-            final boolean[] skipped = new boolean[1];
-            final boolean[] chasing = new boolean[1];
-            String e = call(() -> {
-                ServerPlayer t = srv.getPlayerList().getPlayerByName(targetName);
-                if (t == null) { err[0] = "找不到玩家 " + targetName; return; }
-                if (t == fp) { err[0] = "目标就是它自己"; return; }
-                if (!t.isAlive()) { err[0] = "目标已经死了"; return; }
-                double d = Math.sqrt(fp.distanceToSqr(t));
-                /*
-                 * 【2026-11-30 修】以前 d > 6 就 err 返回，外层把 err 当"这一轮结束"直接 break。
-                 * 实测 12 秒对局只打了 25 tick 就停在"太远（6.1 格 > 6）"——
-                 * 目标被击退出 6 格，它就不追了，看起来就是"打到一半突然不打"。
-                 * 现在：6~12 格之间算"追"，每 tick 朝目标推一小步，回到 6 格内继续打；
-                 * 只有拉开到 12 格以上才真的放弃（那基本是被打飞/传送了）。
-                 */
-                if (d > 6.0) {
-                    if (d > 12.0) {
-                        err[0] = "太远（" + String.format(Locale.ROOT, "%.1f", d) + " 格 > 12，追不上）";
-                        return;
-                    }
-                    double cx = t.getX() - fp.getX(), cz = t.getZ() - fp.getZ();
-                    double chd = Math.sqrt(cx * cx + cz * cz);
-                    if (chd > 1e-4) {
-                        pushCapped(fp, cx / chd * 0.22, cz / chd * 0.22, MOVE_MAX_H);
-                        float chaseYaw = (float) Math.toDegrees(Math.atan2(-cx, cz));
-                        fp.setYRot(chaseYaw);
-                        fp.setYBodyRot(chaseYaw);
-                        fp.setYHeadRot(chaseYaw);
-                    }
-                    chasing[0] = true;
-                    err[0] = "追（" + String.format(Locale.ROOT, "%.1f", d) + " 格）";
-                    return;
-                }
-                if (!canSee(fp, t)) { err[0] = "视线被挡住"; return; }
-                hp[0] = t.getHealth();
-                fp.lookAt(EntityAnchorArgument.Anchor.EYES, t.getEyePosition());
-                fp.attack(t);
-                fp.resetAttackStrengthTicker();
-                fp.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
-                hp[1] = t.getHealth();
-                RewardSystem.recordDamageDealt(fp.getGameProfile().name(), Math.max(0, hp[0] - hp[1]),
-                        hp[0] > 0 && (hp[1] <= 0 || t.isDeadOrDying()));
-                lastHitTick[0] = tick;
-            }, 3000);
-            if (e != null) { stop[0] = e; break; }
-            if (skipped[0]) { c[3]++; continue; }
-            if (err[0] != null) {
-                /* 追人（6~12 格）不算失败：这一步推进过了，继续下一 tick */
-                if (chasing[0]) {
-                    c[2]++;
-                    continue;
-                }
-                /* 距离/死亡这类失败：记一次空挥，但别立刻放弃 —— 目标可能被击退回来 */
-                c[2]++;
-                stop[0] = err[0];
-                break;
-            }
-            c[0]++;
-            /*
-             * 【2026-12-02】旧实现每挥一刀就 c[1]++，哪怕伤害为 0。
-             * 实测 5 秒报 45 命中、总伤害 16.7 —— 平均每刀 0.37，数字自相矛盾。
-             * 现在 hits 只统计“真的掉了血”的刀；0 伤害单独记 noDamage，
-             * swings 为总挥刀数。调用方看 hits 就能判断到底打没打中。
-             */
-            double dealt = Math.max(0, hp[0] - hp[1]);
-            if (dealt > 0) c[1]++; else noDmg[0]++;
-            dmg[0] += dealt;
-            lastHealth = hp[1];
-        }
-
-        /* 真打了才记账：风格名 BRAWL（/fight 是逐 tick 平砍，不属于 8 种风格）。 */
-        if (c[0] > 0) CombatCore.Learning.recordRaw("BRAWL", c[0], dmg[0], 0);
-
-        /*
-         * "跑满 N 秒"不等于"打赢"：一刀都没掉血（免疫、无敌帧、距离/视线失败）时必须回 ok:false。
-         * 否则调用方会拿着 ok:true + hits:0 继续往下走，等于假成功。
-         */
-        String reason = stop[0];
-        if (reason == null && c[1] <= 0) {
-            reason = "在 " + secs + " 秒内没有造成任何伤害（hits=0；检查目标免疫/距离/视线）";
-        }
-        return Json.obj("ok", reason == null ? "true" : "false",
-                "fake", Json.q(fakeName),
-                "target", Json.q(targetName),
-                "ticks", String.valueOf(c[0]),
-                "swings", String.valueOf(c[0]),
-                "hits", String.valueOf(c[1]),
-                "noDamage", String.valueOf(noDmg[0]),
-                "skipped", String.valueOf(c[3]),
-                "damage", Json.num(dmg[0]),
-                "targetHealth", String.valueOf(lastHealth),
-                "seconds", String.valueOf(secs),
-                "reason", Json.q(reason == null ? "" : reason));
-    }
-
-    /* ================= 战斗：背包/装备读数（只在服务器主线程调用） ================= */
-
-    /** 物品 id 形如 "minecraft:golden_apple"。 */
-    private static String idOf(net.minecraft.world.item.ItemStack st) {
-        return st == null || st.isEmpty() ? "" : String.valueOf(st.getItem());
-    }
-
-    /** 按 id 后缀统计背包（含快捷栏/盔甲/副手）里的数量。 */
-    private int countItem(ServerPlayer p, String suffix) {
-        int n = 0;
-        var inv = p.getInventory();
-        int size = inv.getContainerSize();
-        for (int i = 0; i < size; i++) {
-            var st = inv.getItem(i);
-            if (st == null || st.isEmpty()) continue;
-            if (idOf(st).endsWith(":" + suffix)) n += st.getCount();
-        }
-        return n;
-    }
-
-    /** 背包里是否有某类物品（按 id 后缀）。 */
-    private boolean hasItem(ServerPlayer p, String suffix) {
-        var inv = p.getInventory();
-        int size = inv.getContainerSize();
-        for (int i = 0; i < size; i++) {
-            var st = inv.getItem(i);
-            if (st == null || st.isEmpty()) continue;
-            String id = idOf(st);
-            if (id.endsWith(":" + suffix) || id.endsWith(suffix)) return true;
-        }
-        return false;
-    }
-
-    /** 可放置方块的总数（按 instanceof BlockItem 计，不猜具体材质）。 */
-    private int countBlocks(ServerPlayer p) {
-        int n = 0;
-        var inv = p.getInventory();
-        int size = inv.getContainerSize();
-        for (int i = 0; i < size; i++) {
-            var st = inv.getItem(i);
-            if (st == null || st.isEmpty()) continue;
-            if (st.getItem() instanceof net.minecraft.world.item.BlockItem) n += st.getCount();
-        }
-        return n;
-    }
-
-    /** 找到第一个可放置方块的槽位，找不到返回 -1。 */
-    private int findBlockSlot(ServerPlayer p) {
-        var inv = p.getInventory();
-        int size = Math.min(inv.getContainerSize(), 36);   /* 只用手持区/主背包，不动盔甲槽 */
-        for (int i = 0; i < size; i++) {
-            var st = inv.getItem(i);
-            if (st == null || st.isEmpty()) continue;
-            if (st.getItem() instanceof net.minecraft.world.item.BlockItem) return i;
-        }
-        return -1;
-    }
-
-    /** 手上有盾吗（主手或副手）。 */
-    private boolean hasShield(ServerPlayer p) {
-        return p.getOffhandItem().getItem() instanceof net.minecraft.world.item.ShieldItem
-                || p.getMainHandItem().getItem() instanceof net.minecraft.world.item.ShieldItem;
-    }
-
-    /**
-     * 近战武器伤害**估算**（不含附魔；斧按原版单手伤害表）。
-     * 只用于"该不该换武器"这种相对比较，不对外当精确值承诺。
-     */
-    private int meleeDamageGuess(String itemId) {
-        String id = itemId.toLowerCase(Locale.ROOT);
-        int slash = id.indexOf(':');
-        String path = slash >= 0 ? id.substring(slash + 1) : id;
-        if (path.equals("netherite_sword")) return 8;
-        if (path.equals("diamond_sword")) return 7;
-        if (path.equals("iron_sword")) return 6;
-        if (path.equals("stone_sword")) return 5;
-        if (path.equals("golden_sword") || path.equals("wooden_sword")) return 4;
-        if (path.equals("netherite_axe")) return 10;
-        if (path.equals("diamond_axe")) return 9;
-        if (path.equals("iron_axe")) return 8;
-        if (path.equals("stone_axe")) return 7;
-        if (path.equals("golden_axe")) return 6;
-        if (path.equals("wooden_axe")) return 6;
-        if (path.equals("trident")) return 9;
-        if (path.equals("mace")) return 6;
-        if (path.contains("sword")) return 4;
-        if (path.contains("axe")) return 6;
-        return 1;   /* 空手 */
-    }
-
-    /** 手上武器的估算伤害。 */
-    private int meleeDamage(ServerPlayer p) {
-        return Math.max(1, meleeDamageGuess(idOf(p.getMainHandItem())));
-    }
-
-    /**
-     * 背包里比手上更好的近战武器槽位（不含副手）；没有返回 -1。
-     * 只在"差 2 点以上"才建议换，避免来回抖。
-     */
-    private int bestWeaponSlot(ServerPlayer p) {
-        int current = meleeDamage(p);
-        int best = current + 1;      /* 必须比手上高 2 才值得换 */
-        int bestSlot = -1;
-        var inv = p.getInventory();
-        int size = Math.min(inv.getContainerSize(), 36);
-        for (int i = 0; i < size; i++) {
-            var st = inv.getItem(i);
-            if (st == null || st.isEmpty()) continue;
-            int dmg = meleeDamageGuess(idOf(st));
-            if (dmg > best) { best = dmg; bestSlot = i; }
-        }
-        return bestSlot;
-    }
-
-    /**
-     * 战斗地面移动的水平速度上限（格/tick）。玩家疾跑约 0.28，
-     * 原来的 fp.push() 每 tick 叠加没有上限，能直接冲过 6 格围墙。
-     */
-    private static final double MOVE_MAX_H = 0.28;
-    /** 每 tick 允许增加的水平速度，避免一 tick 从 0 到满速的“弹射”感。 */
-    private static final double MOVE_ACCEL = 0.08;
-
-    /**
-     * 限速推进：只补“目标速度 − 当前速度”的差值，并把水平合速度夹在上限内。
-     * 不直接 setDeltaMovement，保留击退/爆炸等外部冲量；当前速度已超上限时
-     * 不再加，也不主动刹车，避免假人变霸体。
-     */
-    private static void pushCapped(ServerPlayer fp, double vx, double vz, double maxSpeed) {
-        if (fp == null) return;
-        double max = Math.max(0.0, maxSpeed);
-        if (max <= 1e-9) return;
-        Vec3 cur = fp.getDeltaMovement();
-        double curH = Math.sqrt(cur.x * cur.x + cur.z * cur.z);
-        /*
-         * J1 的补充：只限制“我们加进去的速度”还不够。玩家碰撞/挤压可能在
-         * 两个 tick 之间把当前水平速度顶到 0.28 以上，下一次 pushCapped
-         * 看到 curH >= target 就直接 return，于是超速被保留下来。
-         * 这里把“非受击、非鞘翅、非水中”的现有超速也压回上限；
-         * hurtTime > 0 时不压，保留击退，避免假人变霸体。
-         */
-        if (curH > max + 1e-6 && fp.hurtTime <= 0 && !fp.isFallFlying() && !fp.isInWater()) {
-            double scale = max / curH;
-            fp.setDeltaMovement(cur.x * scale, cur.y, cur.z * scale);
-            cur = fp.getDeltaMovement();
-            curH = max;
-        }
-        double wish = Math.sqrt(vx * vx + vz * vz);
-        if (wish <= 1e-9) return;
-        double target = Math.min(wish, max);
-        double ux = vx / wish;
-        double uz = vz / wish;
-        /*
-         * 这里必须看“沿期望方向的分量”，不能只看合速度大小。
-         * 否则当前速度正好是反方向 0.28 时，curH >= target 会直接 return，
-         * 假人就会继续保持旧方向，想后撤/转身时出现“按了 S 还在往前滑”。
-         */
-        double curAlong = cur.x * ux + cur.z * uz;
-        if (curAlong >= target - 1e-9) return;
-        double add = Math.min(MOVE_ACCEL, target - curAlong);
-        double nx = cur.x + ux * add;
-        double nz = cur.z + uz * add;
-        double nH = Math.sqrt(nx * nx + nz * nz);
-        if (nH > max) {
-            double denom = nH - curH;
-            if (denom <= 1e-9) return;
-            add *= Math.max(0.0, Math.min(1.0, (max - curH) / denom));
-            nx = cur.x + ux * add;
-            nz = cur.z + uz * add;
-        }
-        if (add > 1e-6) fp.push(nx - cur.x, 0.0, nz - cur.z);
-    }
-
-    /** 带纵向分量的限速推进：水平走 pushCapped，纵向也按加速度逼近目标。 */
-    private static void pushCapped(ServerPlayer fp, double vx, double vy, double vz, double maxSpeed) {
-        pushCapped(fp, vx, vz, maxSpeed);
-        if (fp == null || Math.abs(vy) <= 1e-9) return;
-        double curY = fp.getDeltaMovement().y;
-        double addY = Math.max(-MOVE_ACCEL, Math.min(MOVE_ACCEL, vy - curY));
-        if (Math.abs(addY) > 1e-6) fp.push(0.0, addY, 0.0);
-    }
-
-    /** 把当前水平速度直接压回上限（用于每个战斗 tick 开头，清掉上一 tick 的碰撞超速）。 */
-    private static void capHorizontal(ServerPlayer fp, double maxSpeed) {
-        if (fp == null) return;
-        double max = Math.max(0.0, maxSpeed);
-        if (max <= 1e-9) return;
-        Vec3 cur = fp.getDeltaMovement();
-        double h = Math.sqrt(cur.x * cur.x + cur.z * cur.z);
-        if (h <= max + 1e-6) return;
-        if (fp.hurtTime > 0 || fp.isFallFlying() || fp.isInWater()) return;
-        double scale = max / h;
-        fp.setDeltaMovement(cur.x * scale, cur.y, cur.z * scale);
-    }
-
-    /**
-     * J2 的统一起点：身体和头一起朝向给定方向（通常是目标）。
-     * 战斗里侧移/后撤时保持正面朝向目标，不再把身体扭向速度方向；
-     * 行走/跟随则传入路径方向，保持“朝行进方向走”。
-     */
-    private static void faceDirection(ServerPlayer fp, double dx, double dz) {
-        if (fp == null) return;
-        double len = Math.sqrt(dx * dx + dz * dz);
-        if (len <= 1e-6) return;
-        float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-        fp.setYRot(yaw);
-        fp.setYBodyRot(yaw);
-        fp.setYHeadRot(yaw);
-    }
-
-    /** 背包里某类物品的第一个槽位（后缀匹配），找不到返回 -1。 */
-    private int findSlot(ServerPlayer p, String suffix) {
-        var inv = p.getInventory();
-        int size = Math.min(inv.getContainerSize(), 41);
-        for (int i = 0; i < size; i++) {
-            var st = inv.getItem(i);
-            if (st == null || st.isEmpty()) continue;
-            String id = idOf(st);
-            if (id.endsWith(":" + suffix) || id.endsWith(suffix)) return i;
-        }
-        return -1;
-    }
-
-    /**
-     * 让某个背包槽"被选中"（快捷栏 0..8）。
-     * 若该槽不在快捷栏，先和当前快捷栏第 1 格交换 —— 纯交换，不销毁物品。
-     */
-    private void selectHotbar(ServerPlayer p, int slot) {
-        if (slot < 0 || slot > 8) return;
-        p.getInventory().setSelectedSlot(slot);
-    }
-
-    /** 把背包里的槽位搬进快捷栏并选中（用于食物/珍珠/弓）。 */
-    private int moveToHotbar(ServerPlayer p, int slot) {
-        if (slot < 0) return -1;
-        var inv = p.getInventory();
-        if (slot <= 8) { selectHotbar(p, slot); return slot; }
-        int dest = 8;
-        var a = inv.getItem(slot);
-        var b = inv.getItem(dest);
-        inv.setItem(dest, a);
-        inv.setItem(slot, b == null ? net.minecraft.world.item.ItemStack.EMPTY : b);
-        selectHotbar(p, dest);
-        return dest;
-    }
-
-
-    /* /stylefight?name=&target=&seconds=&style=
-     * 按 12 轴风格参数打一场。
-     *
-     * ── 【2026-11-20：接入 CombatCore（v12 战斗核心执行层）】───────────────
-     * 之前只有 5 个动作（ATTACK/APPROACH/RETREAT/CLIMB/BLOCK），而且战场快照是
-     * 写死的：apple/totem/notch/arrow/firework/block/pearl/bowCount 全 0、
-     * tps=20、flightOk=isFallFlying()（语义错：那是"正在滑翔"）、blockOk 恒 true。
-     * 于是判定层里所有 EAT / PEARL_BLINK / RANGED_* / BUILD 分支永远进不去，
-     * 而 ATTACK 只在 4 格内生效 —— 判定层说 6 格内可以打，执行层到 4 格才动手，
-     * 中间 2 格只会"贴过去"，看起来就是"贴脸了却不掉血"。
-     *
-     * 现在分三层：
-     *   1) CombatEngine.evaluate  → 战略（打/退/吃/盾/弓/珍珠…）
-     *   2) CombatCore.chooseTactic → 战术（RUSH/TRADE/POKE/ORBIT/FORTIFY/KITE/GRIND）
-     *   3) CombatCore.plan        → 微动作（满蓄力刀/保帧快刀/横移/后撤/绕圈/跳劈/
-     *                               举盾/进食/张弓/珍珠/换武器/砌掩体/抢高度）
-     * 三个层的输入都是同一份真实快照（背包颗数、盾、弓、鞘翅、实测 TPS）。
-     * 战后把本场交换比记进 CombatCore.Learning（mc-agent/combat-learning.txt），
-     * 下一场自动偏防守或偏进攻。 */
-    public String styleFight(String fakeName, String targetName, int seconds, String styleParam) {
-        MinecraftServer srv = server;
-        if (srv == null) return Json.obj("ok", "false", "error", Json.q("服务器未就绪"));
-        EntityPlayerMPFake fp = findFake(fakeName);
-        if (fp == null) return Json.obj("ok", "false", "error", Json.q("没有假人 " + fakeName));
-        int secs = Math.max(1, Math.min(60, seconds));
-
-        CombatEngine.StyleParams sp = CombatEngine.styleFromParam(styleParam);
-        String styleName;
-        if (sp == null) {
-            sp = CombatEngine.randomStyle(srv.getTickCount());
-            styleName = "RANDOM";
-        } else {
-            styleName = styleParam;
-        }
-
-        /* 战斗学习：读到上一批对局的交换比（首次为空，defenseBias 给默认值） */
-        try {
-            CombatCore.Learning.load(srv.getServerDirectory().toFile());
-        } catch (Throwable ignored) {
-        }
-
-        final CombatEngine.StyleParams params = sp;
-        final CombatCore.State state = new CombatCore.State();
-
-        /* ---- v12 准则层（风格/兵种/战术/22 动作评分/多目标/学习/信号） ---- */
-        CombatTypes.Style doctrineStyle = CombatTypes.Style.parse(styleName);
-        if (doctrineStyle == null) doctrineStyle = CombatTypes.Style.SURVIVOR;
-        File cfgFile = new File(srv.getServerDirectory().toFile(), "mc-agent/doctrine.properties");
-        CombatDoctrine.Config doctrineCfg = CombatDoctrine.Config.defaults().attach(cfgFile);
-        final CombatBrain brain = new CombatBrain(srv.getServerDirectory().toFile(), doctrineStyle, doctrineCfg);
-        brain.signals.setSink((type, text) -> {
-            try {
-                srv.getPlayerList().broadcastSystemMessage(
-                        Component.literal("[mc-agent] " + type + " · " + text), false);
-            } catch (Throwable ignored) {
-            }
-        });
-
-        Map<String, Integer> tacticCounts = new LinkedHashMap<>();
-        Map<String, Integer> stratCounts = new LinkedHashMap<>();
-        Map<String, Integer> actCounts = new LinkedHashMap<>();
-        Map<String, Integer> reasonTop = new LinkedHashMap<>();
-        StringBuilder trace = new StringBuilder();
-        long deadline = System.currentTimeMillis() + secs * 1000L;
-        int lastTick = -1;
-        int hits = 0, damageTicks = 0;
-        double totalDamage = 0;
-        /* J1 验收：按服务端 tick 记录水平速度（getDeltaMovement），
-         * 不用位置差；位置差会被跨 tick 合并放大成 0.56。 */
-        double maxStep = 0, maxStepNoHurt = 0;
-        String stop = null;
-
-        /* TPS 实测：靠 tick 数与墙钟时间的比值，EMA 平滑（判定层要它，不能再写死 20） */
-        double tps = 20.0;
-        long tpsTick = srv.getTickCount();
-        long tpsMs = System.currentTimeMillis();
-
-        final String[] tactic = {null};
-        final long[] tacticAt = {-100000L};
-        final String[] doctrineTactic = {null};
-        final List<CombatBrain.Directive> pending = new ArrayList<>();
-        /* 工事/后勤动作的节流表：动作名 → 上次执行的 tick */
-        final java.util.Map<String, Integer> fieldAt = new java.util.HashMap<>();
-        final String[] dirOut = {""};
-        final long[] bowStart = {-1L};
-        final String[] mode = {"NONE"};       /* NONE / SHIELD / EAT / BOW：换模式时才 release */
-        final int[] pearlSlot = {-1};
-        final double[] selfHpRef = {fp.getHealth()};
-
-        while (System.currentTimeMillis() < deadline) {
-            int tick;
-            try { tick = srv.getTickCount(); } catch (Throwable t) { break; }
-            if (tick == lastTick) {
-                try { Thread.sleep(5); } catch (InterruptedException ie) { break; }
-                continue;
-            }
-            lastTick = tick;
-
-            /* J1 验收读数：水平速度上限（不受 40ms HTTP 采样跨 tick 合并影响）。 */
-            {
-                var mv = fp.getDeltaMovement();
-                double speed = Math.sqrt(mv.x * mv.x + mv.z * mv.z);
-                if (speed > maxStep) maxStep = speed;
-                if (fp.hurtTime <= 0 && speed > maxStepNoHurt) maxStepNoHurt = speed;
-            }
-
-            long nowMs = System.currentTimeMillis();
-            long dT = tick - tpsTick;
-            long dMs = nowMs - tpsMs;
-            if (dMs >= 400 && dT >= 0) {
-                double inst = dT * 1000.0 / dMs;
-                tps = tps * 0.6 + Math.max(1.0, Math.min(20.0, inst)) * 0.4;
-                tpsTick = tick;
-                tpsMs = nowMs;
-            }
-
-            final String[] err = new String[1];
-            final String[] actOut = new String[1];
-            final String[] tacOut = new String[1];
-            final String[] stratOut = new String[1];
-            final String[] whyOut = new String[1];
-            final double[] dmgOut = new double[1];
-            final boolean[] hitOut = new boolean[1];
-            final double[] takenOut = {0};
-
-            final double tpsNow = tps;
-            final int tickNow = tick;
-
-            String e = call(() -> {
-                ServerPlayer t = srv.getPlayerList().getPlayerByName(targetName);
-                if (t == null) { err[0] = "找不到玩家 " + targetName; return; }
-                if (t == fp) { err[0] = "目标就是它自己"; return; }
-                if (!t.isAlive()) { err[0] = "目标已经死了"; return; }
-
-                /* J1：每个战斗 tick 先清掉上一 tick 被碰撞/挤压顶出来的超速。 */
-                capHorizontal(fp, MOVE_MAX_H);
-
-                double d = Math.sqrt(fp.distanceToSqr(t));
-                boolean los = canSee(fp, t);
-
-                /* ---- 1) 真实战场快照 ---- */
-                CombatCore.Ctx ctx = new CombatCore.Ctx();
-                ctx.distance = d;
-                ctx.dy = t.getY() - fp.getY();
-                ctx.selfHp = fp.getHealth();
-                ctx.selfMaxHp = fp.getMaxHealth();
-                ctx.targetHp = t.getHealth();
-                ctx.targetMaxHp = t.getMaxHealth();
-                ctx.los = los;
-                ctx.targetShield = t.isBlocking();
-                ctx.targetAirborne = !t.onGround();
-                ctx.selfAirborne = !fp.onGround();
-                ctx.selfBurning = fp.isOnFire();
-                ctx.selfInLava = fp.isInLava();
-                ctx.inWater = fp.isInWater();
-                ctx.apple = countItem(fp, "golden_apple");
-                ctx.notch = countItem(fp, "enchanted_golden_apple");
-                ctx.pearl = countItem(fp, "ender_pearl");
-                ctx.arrow = countItem(fp, "arrow") + countItem(fp, "spectral_arrow")
-                        + countItem(fp, "tipped_arrow");
-                ctx.firework = countItem(fp, "firework_rocket");
-                ctx.block = countBlocks(fp);
-                ctx.hasShield = hasShield(fp);
-                ctx.hasBow = hasItem(fp, "bow") || hasItem(fp, "crossbow");
-                ctx.hasElytra = hasItem(fp, "elytra");
-                ctx.hasAxe = hasItem(fp, "_axe");
-                ctx.meleeDamage = meleeDamage(fp);
-                int better = bestWeaponSlot(fp);
-                ctx.bestWeaponDamage = better >= 0
-                        ? meleeDamageGuess(idOf(fp.getInventory().getItem(better))) : -1;
-                ctx.tps = tpsNow;
-                ctx.tick = tickNow;
-                ctx.targetWeapon = idOf(t.getMainHandItem());
-                ctx.styleName = params.name;
-
-                /* ---- 1.4) v12 准则层：世界感知 + 多目标 + 22 动作评分 + 战术 ---- */
-                pending.clear();
-                senseWorld(fp, t, brain.world);
-                brain.setInventory(itemInfos(fp));
-                CombatBrain.PlayerState bps = new CombatBrain.PlayerState(
-                        fp.getX(), fp.getY(), fp.getZ(), fp.getHealth(), fp.getMaxHealth());
-                bps.onFire = fp.isOnFire();
-                bps.inWater = fp.isInWater();
-                bps.airborne = !fp.onGround();
-                bps.mainHand = idOf(fp.getMainHandItem());
-                bps.alliesNear = countAllies(fp, t);
-                List<CombatBrain.EnemyState> bes = new ArrayList<>();
-                bes.add(new CombatBrain.EnemyState(targetName, "player",
-                        t.getX(), t.getY(), t.getZ(), t.getHealth(), t.getMaxHealth(),
-                        false, t.isBlocking(), !t.onGround()));
-                try {
-                    for (var mob : ((ServerLevel) fp.level()).getEntitiesOfClass(
-                            net.minecraft.world.entity.Mob.class,
-                            fp.getBoundingBox().inflate(12.0),
-                            m -> m.isAlive() && m instanceof net.minecraft.world.entity.monster.Enemy)) {
-                        if (bes.size() >= 5) break;
-                        bes.add(new CombatBrain.EnemyState(mob.getStringUUID(), mob.getType().toString(),
-                                mob.getX(), mob.getY(), mob.getZ(), mob.getHealth(), mob.getMaxHealth(),
-                                false, false, !mob.onGround()));
-                    }
-                } catch (Throwable ignored) {
-                }
-                StringBuilder dbg = new StringBuilder();
-                for (CombatBrain.Directive dir : brain.tick(bps, bes)) {
-                    if (dir.name.equals("MICRO")) {
-                        doctrineTactic[0] = dir.target;
-                    } else if (!dir.name.equals("EXPLORE")) {
-                        pending.add(dir);
-                        if (dbg.length() > 0) dbg.append(',');
-                        dbg.append(dir.name);
-                    }
-                }
-                /* 打完仗就作废"上一场最后用的打法"，否则非战斗阶段会一直挂着它 */
-                if (!brain.inCombat) doctrineTactic[0] = null;
-                dirOut[0] = dbg.toString();
-
-                /* ---- 1.5) 战略层（CombatEngine）：同一份真实快照，不做第二套读数 ---- */
-                CombatEngine.BattleSnapshot snap = new CombatEngine.BattleSnapshot();
-                snap.selfName = fakeName;
-                snap.targetName = targetName;
-                snap.selfHp = ctx.selfHp;
-                snap.selfMaxHp = ctx.selfMaxHp;
-                snap.targetHp = ctx.targetHp;
-                snap.targetMaxHp = ctx.targetMaxHp;
-                snap.distance = ctx.distance;
-                snap.dy = ctx.dy;
-                snap.losClear = ctx.los;
-                snap.targetShield = ctx.targetShield;
-                snap.targetAirborne = ctx.targetAirborne;
-                snap.apple = ctx.apple;
-                snap.totem = countItem(fp, "totem_of_undying");
-                snap.notch = ctx.notch;
-                snap.arrow = ctx.arrow;
-                snap.firework = ctx.firework;
-                snap.block = ctx.block;
-                snap.pearl = ctx.pearl;
-                snap.bowCount = countItem(fp, "bow");
-                /*
-                 * flightOk 以前只判「身上有鞘翅」，于是任何一场近战里，
-                 * 只要给假人发了鞘翅，决策层就会挑 ELYTRA_DASH 往天上窜——
-                 * 用户看到的就是「打着打着假人飘起来了」。
-                 * 现在必须同时满足「开了空中许可」，默认 false 就是纯地面战。
-                 */
-                snap.flightOk = ctx.hasElytra && Army.airAutoOn();
-                snap.archeryOk = ctx.hasBow && ctx.arrow > 0;
-                snap.blockOk = ctx.hasShield || ctx.block > 0;
-                snap.tps = tpsNow;
-                snap.tickCount = tickNow;
-                long clock = 0;
-                try { clock = srv.overworld().getOverworldClockTime() % 24000L; } catch (Throwable ignored) { }
-                snap.night = clock >= 13000 && clock < 23000;
-                snap.rain = srv.overworld().isRaining();
-                snap.cave = fp.getY() < 50;
-                snap.water = ctx.inWater;
-                snap.hazard = ctx.selfInLava || ctx.selfBurning;
-                snap.aerial = ctx.selfAirborne;
-                snap.alliesCount = 0;
-                snap.enemiesCount = 1;
-                snap.targetWeapon = ctx.targetWeapon;
-                CombatEngine.Decision dec = CombatEngine.decide(snap, params);
-                stratOut[0] = dec.name();
-
-                /* ---- 2) 战术（每 40 tick 重新选）----
-                 * 【2026-12-02 修】旧实现让准则层的 MICRO 打法（doctrineTactic）无条件覆盖
-                 * CombatCore.chooseTactic：/stylefight 传 RAGE（aggression 0.96），
-                 * 战术却一直是 TRADE/FORTIFY，8 种风格只剩动作打分的细微差别。
-                 * 风格战必须以风格参数选战术；准则层仍照常落地工事/进食等指令。
-                 */
-                if (tactic[0] == null || tickNow - tacticAt[0] >= 40) {
-                    tactic[0] = CombatCore.chooseTactic(ctx, params);
-                    tacticAt[0] = tickNow;
-                }
-                tacOut[0] = tactic[0];
-
-                /* ---- 3) 微动作规划 ----
-                 * 先问当前选中的 Agent 模块；脚本返回 null / 失败时回退通用模板。
-                 * 模块只产出 Action，不直接碰世界；落地仍走下面同一套真实调用。 */
-                CombatCore.Action act = ModuleRegistry.INSTANCE.combatAction(ctx, bps, bes);
-                if (act == null) {
-                    act = CombatCore.plan(ctx, params, state, tactic[0], stratOut[0]);
-                }
-                actOut[0] = act.name;
-                whyOut[0] = act.reason;
-
-                double dx = t.getX() - fp.getX();
-                double dz = t.getZ() - fp.getZ();
-                double hd = Math.sqrt(dx * dx + dz * dz);
-                double ux = hd > 1e-4 ? dx / hd : 0;
-                double uz = hd > 1e-4 ? dz / hd : 0;
-
-                /* ---- 4) 落地执行 ---- */
-
-                /* 4.1 持械模式：只有切换模式时才 release，避免把吃到一半的苹果/拉了一半的弓取消 */
-                String wantMode = act.shield ? "SHIELD" : (act.eat ? "EAT" : (act.shoot ? "BOW" : "NONE"));
-                if (!wantMode.equals(mode[0])) {
-                    if (fp.isUsingItem()) fp.releaseUsingItem();
-                    mode[0] = wantMode;
-                }
-
-                /* 4.2 换武器：背包里有明显更好的近战武器 → 搬进快捷栏第 9 格并选中 */
-                if (act.swapWeapon) {
-                    int slot = bestWeaponSlot(fp);
-                    if (slot >= 0) {
-                        moveToHotbar(fp, slot);
-                        state.lastSwap = tickNow;
-                    }
-                }
-
-                /* 4.3 举盾 */
-                if (act.shield && fp.isUsingItem() == false) {
-                    var offIt = fp.getOffhandItem();
-                    var mainIt = fp.getMainHandItem();
-                    if (offIt.getItem() instanceof net.minecraft.world.item.ShieldItem) {
-                        fp.startUsingItem(net.minecraft.world.InteractionHand.OFF_HAND);
-                    } else if (mainIt.getItem() instanceof net.minecraft.world.item.ShieldItem) {
-                        fp.startUsingItem(net.minecraft.world.InteractionHand.MAIN_HAND);
-                    } else {
-                        /* 没盾：至少侧身后撤，别站着吃刀 */
-                        pushCapped(fp, -ux * 0.2, -uz * 0.2, MOVE_MAX_H);
-                    }
-                }
-
-                /* 4.4 进食：把金苹果/附魔金苹果搬到快捷栏并开始吃（游戏刻会自己吃完） */
-                if (act.eat) {
-                    String foodId = act.eatNotch ? "enchanted_golden_apple" : "golden_apple";
-                    int slot = findSlot(fp, foodId);
-                    if (slot < 0 && act.eatNotch) slot = findSlot(fp, "golden_apple");
-                    if (slot >= 0) {
-                        int hb = moveToHotbar(fp, slot);
-                        if (hb >= 0) {
-                            selectHotbar(fp, hb);
-                            if (!fp.isUsingItem()) {
-                                fp.startUsingItem(net.minecraft.world.InteractionHand.MAIN_HAND);
-                                state.eaten++;
-                            }
-                        }
-                    }
-                }
-
-                /* 4.5 张弓：举弓蓄力，跨 tick 释放（releaseUsingItem 会触发原版射箭结算） */
-                if (act.shoot) {
-                    if (bowStart[0] < 0) {
-                        int slot = findSlot(fp, "bow");
-                        if (slot < 0) slot = findSlot(fp, "crossbow");
-                        if (slot >= 0) {
-                            int hb = moveToHotbar(fp, slot);
-                            if (hb >= 0) {
-                                selectHotbar(fp, hb);
-                                fp.startUsingItem(net.minecraft.world.InteractionHand.MAIN_HAND);
-                                bowStart[0] = tickNow;
-                            }
-                        }
-                    } else if (tickNow - bowStart[0] >= 22) {
-                        fp.releaseUsingItem();
-                        bowStart[0] = -1;
-                        state.lastShoot = tickNow;
-                    }
-                } else if (bowStart[0] >= 0) {
-                    fp.releaseUsingItem();
-                    bowStart[0] = -1;
-                }
-
-                /* 4.6 珍珠：记下槽位，交给外层用 Carpet 命令真的"用一次" */
-                if (act.throwPearl) {
-                    int slot = findSlot(fp, "ender_pearl");
-                    if (slot >= 0) {
-                        int hb = moveToHotbar(fp, slot);
-                        if (hb >= 0) { selectHotbar(fp, hb); pearlSlot[0] = hb; }
-                    }
-                }
-
-                /* 4.7 砌掩体：在身前 2 格放一块方块（消耗背包里的方块） */
-                if (act.build) {
-                    int slot = findBlockSlot(fp);
-                    if (slot >= 0) {
-                        var stack = fp.getInventory().getItem(slot);
-                        if (stack.getItem() instanceof net.minecraft.world.item.BlockItem bi) {
-                            BlockPos at = BlockPos.containing(
-                                    fp.getX() + ux * 2.0, fp.getY() + 1.0, fp.getZ() + uz * 2.0);
-                            if (fp.level().getBlockState(at).isAir()) {
-                                fp.level().setBlockAndUpdate(at, bi.getBlock().defaultBlockState());
-                                stack.shrink(1);
-                            }
-                        }
-                    }
-                }
-
-                /* 4.8 出手：距离/视线由打分阶段过滤过，这里只做最终复核 */
-                if (act.strike) {
-                    fp.lookAt(EntityAnchorArgument.Anchor.EYES, t.getEyePosition());
-                    if (d <= CombatEngine.Cfg.MELEE_RANGE && los) {
-                        double before = t.getHealth();
-                        fp.attack(t);
-                        fp.resetAttackStrengthTicker();
-                        fp.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
-                        double dealt = Math.max(0, before - t.getHealth());
-                        RewardSystem.recordDamageDealt(fp.getGameProfile().name(), dealt,
-                                dealt > 0 && t.isDeadOrDying());
-                        /* 只有真的掉血才算命中；无敌帧吃掉的刀不再虚增 hits。 */
-                        if (dealt > 0) { state.hits++; hitOut[0] = true; }
-                        dmgOut[0] = dealt;
-                    } else if (!los) {
-                        pushCapped(fp, ux * 0.3, uz * 0.3, MOVE_MAX_H);
-                    }
-                }
-
-                /* 4.9 跳：跳劈/抢高度 */
-                if (act.jump && fp.onGround()) {
-                    fp.jumpFromGround();
-                }
-
-                /* 4.10 位移：mx = 前后（正=压上），mz = 侧面 */
-                double wx = 0, wz = 0;
-                if (act.speed > 0 && hd > 1e-4) {
-                    wx = ux * act.mx + (-uz) * act.mz;
-                    wz = uz * act.mx + (ux) * act.mz;
-                    double n = Math.sqrt(wx * wx + wz * wz);
-                    if (n > 1e-4) {
-                        wx /= n;
-                        wz /= n;
-                        pushCapped(fp, wx * act.speed, wz * act.speed, MOVE_MAX_H);
-                    }
-                }
-
-                /*
-                 * 4.10.1 朝向：战斗时身体和头都锁定目标。
-                 * 原来的“身体朝速度方向”会让侧移/后撤时整个身体横过来，
-                 * 甚至像背对着目标平移；正常玩家是身体保持正面、用侧步/后撤走位。
-                 */
-                faceDirection(fp, dx, dz);
-
-                /* 4.10.5) 准则层指令落地（爆炸物已获玩家授权，仍带友伤/自伤闸门） */
-                for (CombatBrain.Directive dir : pending) {
-                    String landed = applyDirective(fp, t, brain, dir, ux, uz);
-                    if (!landed.isEmpty()) {
-                        dirOut[0] = dirOut[0] + (dirOut[0].isEmpty() ? "" : "+") + landed;
-                    }
-                }
-
-                /* 4.10.6) 工事/后勤战术真实落地（架桥/灭火/维修/医院/输送线/空投/夜哨/
-                 *        制高/空袭/砌墙/挖坑/断补/伏击/焦土/水域封锁） */
-                if (doctrineTactic[0] != null) {
-                    String fieldLanded = applyFieldAction(fp, t, brain, doctrineTactic[0],
-                            ux, uz, fieldAt, tickNow);
-                    if (!fieldLanded.isEmpty()) {
-                        dirOut[0] = dirOut[0] + (dirOut[0].isEmpty() ? "" : "+") + fieldLanded;
-                        actCounts.merge(fieldLanded, 1, Integer::sum);
-                    }
-                }
-
-                /* 4.11 自己挨了多少：用前后血量差记，作为学习样本 */
-                takenOut[0] = Math.max(0, selfHpRef[0] - fp.getHealth());
-                selfHpRef[0] = fp.getHealth();
-                brain.noteDamageTaken(takenOut[0]);
-                brain.noteDamageDealt(dmgOut[0], targetName);
-                brain.noteHit(hitOut[0]);
-            }, 3000);
-
-            if (e != null) { stop = e; break; }
-            if (err[0] != null) { stop = err[0]; break; }
-
-            /* 珍珠：Carpet 命令是真"用一次"，不能嵌进 call()（会死锁主线程） */
-            if (pearlSlot[0] >= 0) {
-                String out = runCommandAsServer("player " + fakeName + " use once");
-                if (out != null && out.startsWith(CMD_FAILED)) {
-                    /* 用不出去就丢掉这个意图，下 tick 重新规划 */
-                    McAgentMod.LOG.warn("[mc-agent] 珍珠投掷失败：{}", out);
-                }
-                pearlSlot[0] = -1;
-            }
-
-            /* 准则层要的"真用一次"（珍珠/雪球）：同样交给 Carpet，不嵌进 call() */
-            int useSlot = pendingUseOnce;
-            pendingUseOnce = -1;
-            if (useSlot >= 0) {
-                String out = runCommandAsServer("player " + fakeName + " use once");
-                if (out != null && out.startsWith(CMD_FAILED)) {
-                    McAgentMod.LOG.warn("[mc-agent] 准则层投掷失败：{}", out);
-                }
-            }
-
-            final String a = actOut[0] == null ? "LOOK_WAIT" : actOut[0];
-            actCounts.merge(a, 1, Integer::sum);
-            if (tacOut[0] != null) tacticCounts.merge(tacOut[0], 1, Integer::sum);
-            if (stratOut[0] != null) stratCounts.merge(stratOut[0], 1, Integer::sum);
-            if (whyOut[0] != null) reasonTop.merge(whyOut[0], 1, Integer::sum);
-            if (trace.length() < 400) trace.append(a).append(' ');
-            if (hitOut[0]) hits++;
-            if (dmgOut[0] > 0) { totalDamage += dmgOut[0]; damageTicks++; state.dealt += dmgOut[0]; }
-            state.taken += takenOut[0];
-        }
-
-        /* ---- 战后：写战斗记忆 + 更新学习样本 ---- */
-        String okFlag = stop == null ? "true" : "false";
-        String okReason = stop;
-        if (okReason == null && hits <= 0) {
-            okFlag = "false";
-            okReason = "在 " + secs + " 秒内没有造成任何伤害（hits=0；检查目标免疫/距离/视线）";
-        }
-        try {
-            CombatEngine.appendBattleMemory(CombatEngine.battleMemoryLine(
-                    styleName, targetName, state.ticks, totalDamage, state.taken,
-                    idOf(fp.getMainHandItem()), hits, stop == null ? "ok" : stop));
-            CombatEngine.logLearning(stop == null
-                    ? CombatEngine.LearningEvent.STRATEGY_SUCCESS
-                    : CombatEngine.LearningEvent.STRATEGY_FAILURE,
-                    styleName + "/" + targetName + " dmg=" + CombatEngine.fmt(totalDamage));
-        } catch (Throwable ignored) {
-        }
-        CombatCore.Learning.record(styleName, state);
-
-        StringBuilder aj = new StringBuilder("{");
-        for (Map.Entry<String, Integer> en : actCounts.entrySet()) {
-            if (aj.length() > 1) aj.append(',');
-            aj.append(Json.q(en.getKey())).append(':').append(en.getValue());
-        }
-        aj.append('}');
-
-        StringBuilder tj = new StringBuilder("{");
-        for (Map.Entry<String, Integer> en : tacticCounts.entrySet()) {
-            if (tj.length() > 1) tj.append(',');
-            tj.append(Json.q(en.getKey())).append(':').append(en.getValue());
-        }
-        tj.append('}');
-
-        StringBuilder sj = new StringBuilder("{");
-        for (Map.Entry<String, Integer> en : stratCounts.entrySet()) {
-            if (sj.length() > 1) sj.append(',');
-            sj.append(Json.q(en.getKey())).append(':').append(en.getValue());
-        }
-        sj.append('}');
-
-        return Json.obj("ok", okFlag,
-                "fake", Json.q(fakeName),
-                "target", Json.q(targetName),
-                "style", Json.q(styleName),
-                "aggression", CombatEngine.fmt(sp.aggression),
-                "tradeHP", CombatEngine.fmt(sp.tradeHP),
-                "blockBias", CombatEngine.fmt(sp.blockBias),
-                "tps", CombatEngine.fmt(tps),
-                "maxStep", Json.num(maxStep),
-                "maxStepNoHurt", Json.num(maxStepNoHurt),
-                "maxStep", Json.num(maxStep),
-                "maxStepNoHurt", Json.num(maxStepNoHurt),
-                "hits", String.valueOf(hits),
-                "damage", Json.num(totalDamage),
-                "strikes", String.valueOf(state.strikes),
-                "taken", Json.num(state.taken),
-                "eaten", String.valueOf(state.eaten),
-                "shields", String.valueOf(state.shields),
-                "defenseBias", CombatEngine.fmt(CombatCore.Learning.defenseBias(styleName)),
-                "actions", aj.toString(),
-                "tactics", tj.toString(),
-                "strategy", sj.toString(),
-                "trace", Json.q(trace.toString().trim()),
-                "seconds", String.valueOf(secs),
-                "reason", Json.q(okReason == null ? "" : okReason));
-    }
-
-
-    /* ==================================================================== */
-    /*  v12 准则层的 MC 侧适配：世界感知 / 背包快照 / 指令落地                 */
-    /* ==================================================================== */
-
-    /** 把真实世界读数填进准则层的 WorldState（准则层自己只做合成）。 */
-    private void senseWorld(ServerPlayer fp, ServerPlayer t, CombatDoctrine.WorldState w) {
-        ServerLevel lvl = (ServerLevel) fp.level();
-        w.playerY = fp.getY();
-        w.targetY = t == null ? fp.getY() : t.getY();
-        w.inWater = fp.isInWater();
-        w.onFire = fp.isOnFire();
-        BlockPos feet = fp.blockPosition();
-        w.inWeb = lvl.getBlockState(feet).is(net.minecraft.world.level.block.Blocks.COBWEB);
-        w.nearWater = fluidIs(lvl, feet.below(), net.minecraft.world.level.material.Fluids.WATER)
-                || fluidIs(lvl, feet, net.minecraft.world.level.material.Fluids.WATER);
-        w.nearLava = false;
-        w.nearFire = false;
-        for (int dx = -2; dx <= 2 && !(w.nearLava && w.nearFire); dx++) {
-            for (int dy = -1; dy <= 2 && !(w.nearLava && w.nearFire); dy++) {
-                for (int dz = -2; dz <= 2; dz++) {
-                    BlockPos q = feet.offset(dx, dy, dz);
-                    var st = lvl.getBlockState(q);
-                    if (st.isAir()) continue;   /* 空气既不是岩浆也不是火，先跳过省掉第二次查询 */
-                    if (!w.nearLava && st.getFluidState().getType() == net.minecraft.world.level.material.Fluids.LAVA) {
-                        w.nearLava = true;
-                    }
-                    if (!w.nearFire && (st.is(net.minecraft.world.level.block.Blocks.FIRE)
-                            || st.is(net.minecraft.world.level.block.Blocks.SOUL_FIRE)
-                            || st.is(net.minecraft.world.level.block.Blocks.CAMPFIRE))) {
-                        w.nearFire = true;
-                    }
-                    if (w.nearLava && w.nearFire) break;
-                }
-            }
-        }
-        w.raining = lvl.isRaining();
-        w.thundering = lvl.isThundering();
-        long clock = 0;
-        try { clock = lvl.getOverworldClockTime() % 24000L; } catch (Throwable ignored) { }
-        w.night = clock >= 13000 && clock < 23000;
-        /* 真实光照：原来这里是 `w.night ? 8 : 15` 的占位值，等于告诉准则层"洞里和旷野一样亮"，
-         * 于是夜袭/洞穴潜伏/火把判断全都在用假数据。LevelReader 上有 getMaxLocalRawBrightness，
-         * 直接取脚下方块的实际亮度（异常时退回"夜晚 8 / 白天 15"的老值兜底）。 */
-        int light = w.night ? 8 : 15;
-        try { light = lvl.getMaxLocalRawBrightness(feet); } catch (Throwable ignored) { }
-        w.lightLevel = light;
-        w.inNetherOrEnd = lvl.dimension() == Level.NETHER || lvl.dimension() == Level.END;
-        w.nearCover = hasCover(lvl, fp, t);
-
-        double ally = 999;
-        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-            if (p == fp || p == t) continue;
-            ally = Math.min(ally, Math.sqrt(p.distanceToSqr(fp)));
-        }
-        w.friendlyDistance = ally;
-        w.sense();
-    }
-
-    private static boolean fluidIs(ServerLevel lvl, BlockPos p, net.minecraft.world.level.material.Fluid f) {
-        return lvl.getBlockState(p).getFluidState().getType() == f;
-    }
-
-    /** 12 格内的友军数量（不含自己和目标）。准则层原先拿不到这个数，"总攻/钳形/合围"永远选不出来。 */
-    private int countAllies(ServerPlayer fp, ServerPlayer t) {
-        int n = 0;
-        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-            if (p == fp || p == t) continue;
-            if (p.distanceToSqr(fp) <= 144.0) n++;
-        }
-        return n;
-    }
-
-    /** 视线方向上 2 格、眼高位置是否被实心方块挡住（等同"有掩体"）。 */
-    private boolean hasCover(ServerLevel lvl, ServerPlayer fp, ServerPlayer t) {
-        if (t == null) return false;
-        double dx = t.getX() - fp.getX();
-        double dz = t.getZ() - fp.getZ();
-        double hd = Math.sqrt(dx * dx + dz * dz);
-        if (hd < 1e-4) return false;
-        BlockPos side = BlockPos.containing(
-                fp.getX() + dx / hd * 2.0,
-                fp.getEyeY(),
-                fp.getZ() + dz / hd * 2.0);
-        return !lvl.getBlockState(side).isAir();
-    }
-
-    /** 真实背包快照（逐槽，含数量/耐久/附魔等级），准则层据此算了 22 项评分。 */
-    private List<CombatData.ItemInfo> itemInfos(ServerPlayer p) {
-        List<CombatData.ItemInfo> list = new ArrayList<>();
-        var inv = p.getInventory();
-        int size = inv.getContainerSize();
-        for (int i = 0; i < size; i++) {
-            var stack = inv.getItem(i);
-            if (stack.isEmpty()) continue;
-            String id = idOf(stack);
-            int dur = 0;
-            try {
-                dur = stack.isDamageableItem() ? stack.getMaxDamage() - stack.getDamageValue() : 0;
-            } catch (Throwable ignored) {
-            }
-            int ench = 0;
-            try {
-                ench = stack.isEnchanted() ? 1 : 0;
-            } catch (Throwable ignored) {
-            }
-            list.add(new CombatData.ItemInfo(id, itemKindOf(id), stack.getCount(), dur, ench,
-                    CombatOps.Backpack.value(new CombatData.ItemInfo(id, itemKindOf(id), 1, dur, ench, 0)), i));
-        }
-        return list;
-    }
-
-    private static CombatTypes.ItemKind itemKindOf(String id) {
-        if (id == null) return CombatTypes.ItemKind.MATERIAL;
-        if (CombatTypes.Weapon.fromItemId(id) != null) {
-            return CombatTypes.ItemKind.WEAPON;
-        }
-        if (id.contains("helmet") || id.contains("chestplate") || id.contains("leggings")
-                || id.contains("boots") || id.contains("shield")) {
-            return CombatTypes.ItemKind.ARMOR;
-        }
-        if (id.contains("arrow")) return CombatTypes.ItemKind.BOW_ARROW;
-        if (id.contains("potion")) return CombatTypes.ItemKind.POTION;
-        if (id.contains("apple") || id.contains("bread") || id.contains("cooked")
-                || id.contains("beef") || id.contains("porkchop") || id.contains("mutton")
-                || id.contains("chicken") || id.contains("rabbit") || id.contains("cod")
-                || id.contains("salmon") || id.contains("carrot") || id.contains("potato")
-                || id.contains("melon") || id.contains("cookie") || id.contains("stew")) {
-            return CombatTypes.ItemKind.FOOD;
-        }
-        if (id.contains("end_crystal") || id.contains("tnt")
-                || id.contains("respawn_anchor") || id.contains("bed")) {
-            return CombatTypes.ItemKind.EXPLOSIVE;
-        }
-        if (id.contains("pearl") || id.contains("water_bucket") || id.contains("lava_bucket")
-                || id.contains("snowball") || id.contains("egg") || id.contains("cobweb")
-                || id.contains("totem") || id.contains("firework")) {
-            return CombatTypes.ItemKind.UTILITY;
-        }
-        if (id.contains("stick") || id.contains("bone") || id.contains("rotten_flesh")
-                || id.contains("string") || id.contains("seed") || id.contains("dirt")) {
-            return CombatTypes.ItemKind.JUNK;
-        }
-        return CombatTypes.ItemKind.MATERIAL;
-    }
-
-    /**
-     * 落地一条准则层指令；返回空串表示"这一 tick 没做成"（预算/守卫不通过）。
-     * 爆炸类动作会被玩家授权开启后才允许；仍带三重闸门：自伤、友伤、节流。
-     */
-    private String applyDirective(ServerPlayer fp, ServerPlayer t, CombatBrain brain,
-                                  CombatBrain.Directive d, double ux, double uz) {
-        ServerLevel lvl = (ServerLevel) fp.level();
-        switch (d.name) {
-            case "EXPLOSIVE":
-            case "PLACE_TNT":
-            case "PLACE_CRYSTAL":
-            case "BED_EXPLOSION": {
-                if (t == null) return "";
-                String itemId = d.name.equals("PLACE_CRYSTAL") ? "end_crystal"
-                        : d.name.equals("BED_EXPLOSION") ? "_bed" : "tnt";
-                if (findSlot(fp, itemId) < 0) return "";
-                if (d.name.equals("BED_EXPLOSION") && !brain.world.inNetherOrEnd) return "";
-                double d2 = fp.distanceToSqr(t);
-                double selfDist = Math.sqrt(d2);
-                double radius = d.name.equals("PLACE_CRYSTAL") ? 6.0 : 4.0;
-                double ally = brain.world.friendlyDistance;
-                if (!CombatData.Damage.blastSafe(radius, selfDist, ally, brain.cfg.friendlyFire)) return "";
-                if (selfDist < radius + 1.5) return "";
-                long now = System.currentTimeMillis();
-                if (!brain.perf.canExplosion(now)) return "";
-                double tx = t.getX(), ty = t.getY(), tz = t.getZ();
-                lvl.explode(fp, tx, ty, tz, (float) radius,
-                        Level.ExplosionInteraction.TNT);
-                brain.perf.markExplosion(now);
-                int slot = findSlot(fp, itemId);
-                if (slot >= 0) fp.getInventory().getItem(slot).shrink(1);
-                return d.name;
-            }
-            case "ENDER_PEARL": {
-                int slot = findSlot(fp, "ender_pearl");
-                if (slot < 0) return "";
-                int hb = moveToHotbar(fp, slot);
-                if (hb < 0) return "";
-                selectHotbar(fp, hb);
-                pendingUseOnce = hb;
-                return "ENDER_PEARL";
-            }
-            case "SNOWBALL_INTERRUPT": {
-                int slot = findSlot(fp, "snowball");
-                if (slot < 0) return "";
-                int hb = moveToHotbar(fp, slot);
-                if (hb < 0) return "";
-                selectHotbar(fp, hb);
-                pendingUseOnce = hb;
-                return "SNOWBALL";
-            }
-            case "FISHING_ROD":
-            case "TRIDENT_RUSH":
-            case "GLIDE_DIVE": {
-                if (t == null) return "";
-                if (d.name.equals("FISHING_ROD") && findSlot(fp, "fishing_rod") < 0) return "";
-                if (d.name.equals("TRIDENT_RUSH") && findSlot(fp, "trident") < 0) return "";
-                if (d.name.equals("GLIDE_DIVE") && findSlot(fp, "elytra") < 0) return "";
-                double dx = t.getX() - fp.getX(), dz = t.getZ() - fp.getZ();
-                double hd = Math.sqrt(dx * dx + dz * dz);
-                if (hd < 1e-4) return "";
-                double power = d.name.equals("FISHING_ROD") ? 0.30
-                        : d.name.equals("TRIDENT_RUSH") ? 0.75 : 0.60;
-                pushCapped(fp, dx / hd * power, d.name.equals("GLIDE_DIVE") ? -0.35 : 0.0,
-                        dz / hd * power, MOVE_MAX_H);
-                /* J2：冲刺/滑翔/拉杆也锁定目标，别让身体保持上一个动作的朝向。 */
-                faceDirection(fp, dx, dz);
-                if (d.name.equals("FISHING_ROD")) {
-                    t.push(-dx / hd * 0.25, 0.15, -dz / hd * 0.25);
-                }
-                return d.name;
-            }
-            case "WATER_BUCKET":
-            case "LAVA_BUCKET": {
-                String item = d.name.equals("WATER_BUCKET") ? "water_bucket" : "lava_bucket";
-                if (findSlot(fp, item) < 0) return "";
-                if (d.name.equals("LAVA_BUCKET") && brain.world.friendlyDistance < brain.cfg.friendlyFireSafeDistance) return "";
-                if (d.name.equals("LAVA_BUCKET") && t != null
-                        && Math.sqrt(fp.distanceToSqr(t)) < 3.0) return "";
-                BlockPos at = BlockPos.containing(fp.getX() + ux * 2.0, fp.getY(), fp.getZ() + uz * 2.0);
-                if (!lvl.getBlockState(at).isAir()) return "";
-                var fluid = d.name.equals("WATER_BUCKET")
-                        ? net.minecraft.world.level.material.Fluids.WATER
-                        : net.minecraft.world.level.material.Fluids.LAVA;
-                lvl.setBlockAndUpdate(at, fluid.defaultFluidState().createLegacyBlock());
-                int slot = findSlot(fp, item);
-                if (slot >= 0) fp.getInventory().getItem(slot).shrink(1);
-                return d.name;
-            }
-            case "PLACE_WEB": {
-                if (findSlot(fp, "cobweb") < 0 || t == null) return "";
-                BlockPos at = BlockPos.containing(t.getX(), t.getY() + 1.0, t.getZ());
-                if (!lvl.getBlockState(at).isAir()) return "";
-                lvl.setBlockAndUpdate(at, net.minecraft.world.level.block.Blocks.COBWEB.defaultBlockState());
-                int slot = findSlot(fp, "cobweb");
-                if (slot >= 0) fp.getInventory().getItem(slot).shrink(1);
-                return "PLACE_WEB";
-            }
-            case "POTION": {
-                int slot = findSlot(fp, "potion");
-                if (slot < 0) return "";
-                int hb = moveToHotbar(fp, slot);
-                if (hb < 0) return "";
-                selectHotbar(fp, hb);
-                if (!fp.isUsingItem()) {
-                    fp.startUsingItem(net.minecraft.world.InteractionHand.MAIN_HAND);
-                }
-                return "POTION";
-            }
-            case "TOTEM": {
-                int slot = findSlot(fp, "totem_of_undying");
-                if (slot < 0) return "";
-                var stack = fp.getInventory().getItem(slot);
-                if (stack.isEmpty()) return "";
-                /* 从背包"搬"到副手：原来只 copy 不扣，等于凭空多出一个图腾（复制道具） */
-                int count = stack.getCount();
-                fp.setItemInHand(net.minecraft.world.InteractionHand.OFF_HAND, stack.copyWithCount(1));
-                if (count <= 1) fp.getInventory().setItem(slot, net.minecraft.world.item.ItemStack.EMPTY);
-                else stack.shrink(1);
-                return "TOTEM_OFFHAND";
-            }
-            case "SEND_SIGNAL": {
-                String msg = brain.focusTarget == null ? "集火" : brain.focusTarget;
-                brain.signals.emit(CombatTypes.Signal.FOCUS_FIRE, System.currentTimeMillis(), msg);
-                return "SIGNAL";
-            }
-            case "EAT": {
-                /* 原来三元表达两个分支都是 golden_apple，且找不到金苹果就什么都不做——
-                 * 背包里只有面包/熟肉时"进食"这条指令等于空转。按优先级逐个找。 */
-                int slot = findSlot(fp, "golden_apple");
-                if (slot < 0) slot = findSlot(fp, "apple");
-                if (slot < 0) slot = findSlot(fp, "bread");
-                if (slot < 0) slot = findSlot(fp, "cooked_");
-                if (slot < 0) return "";
-                int hb = moveToHotbar(fp, slot);
-                if (hb < 0) return "";
-                selectHotbar(fp, hb);
-                if (!fp.isUsingItem()) fp.startUsingItem(net.minecraft.world.InteractionHand.MAIN_HAND);
-                return "EAT";
-            }
-            case "EQUIP": {
-                if (d.target == null || d.target.isEmpty()) return "";
-                int slot = findSlot(fp, d.target.replace("minecraft:", ""));
-                if (slot < 0) return "";
-                int hb = moveToHotbar(fp, slot);
-                if (hb < 0) return "";
-                selectHotbar(fp, hb);
-                return "EQUIP";
-            }
-            case "UNSTUCK": {
-                double turn = 0;
-                try { turn = Double.parseDouble(d.target); } catch (Throwable ignored) { }
-                double nx = ux * Math.cos(turn) - uz * Math.sin(turn);
-                double nz = ux * Math.sin(turn) + uz * Math.cos(turn);
-                pushCapped(fp, nx * 0.35, nz * 0.35, MOVE_MAX_H);
-                /* J2：脱困绕行时朝实际绕行方向，避免原地横着漂。 */
-                faceDirection(fp, nx, nz);
-                return "UNSTUCK";
-            }
-            case "BACKPACK":
-                /* 原来这里直接 return ""：准则层算出来的整理动作（换武器/穿护甲/合并堆叠）
-                 * 一条都没落地，等于整套背包管理是装饰。下面按 d.target 逐个真实执行，
-                 * 只做"安全且可逆"的三类；DROP_* 依旧不做（删物品只允许玩家显式 /manage?drop=true）。 */
-                return applyBackpackAction(fp, d.target);
-            default:
-                return "";
-        }
-    }
-
-    /* ==================================================================== */
-    /*  工事/后勤战术的真实落地                                             */
-    /*                                                                      */
-    /*  原来 Tactic.micro() 把 56 个战术名压成 7 个微战术，"架桥过河/灭火   */
-    /*  救援/装备维修站/战地医院/弹药输送线/空投补给/夜哨轮换/抢占制高"这些 */
-    /*  名字有评分、能选中，执行层却只是 FORTIFY/TRADE —— 有名字没动作。    */
-    /*  下面按 FieldPlan 的判定逐条做真实方块/物品/实体操作，材料不够就    */
-    /*  明确不做（返回空串），不假装执行。                                   */
-    /* ==================================================================== */
-
-    /** 同一种工事动作的最小间隔（tick）。不节流会每 tick 刷方块/刷实体。 */
-    private static final int FIELD_COOLDOWN_TICKS = 20;
-
-    private FieldPlan.Situation fieldSituation(ServerPlayer fp, ServerPlayer t, CombatBrain brain) {
-        FieldPlan.Situation s = new FieldPlan.Situation();
-        ServerLevel lvl = (ServerLevel) fp.level();
-        s.distance = t == null ? 0 : Math.sqrt(fp.distanceToSqr(t));
-        s.airborne = !fp.onGround();
-        s.onGround = fp.onGround();
-        s.targetBelow = t != null && t.getY() < fp.getY() - 1.0;
-        long clock = 0;
-        try { clock = srvClock(fp); } catch (Throwable ignored) { }
-        s.night = clock >= 13000 && clock < 23000;
-        s.nearFire = hasFireNear(lvl, fp, 6);
-        s.arrows = countItem(fp, "arrow") + countItem(fp, "spectral_arrow")
-                + countItem(fp, "tipped_arrow");
-        s.goldenApples = countItem(fp, "golden_apple") + countItem(fp, "enchanted_golden_apple");
-        int food = countItem(fp, "bread") + countItem(fp, "cooked_") + countItem(fp, "apple")
-                + countItem(fp, "baked_potato") + countItem(fp, "carrot");
-        s.lowSupplies = s.arrows < 8 || food < 2;
-        s.blocks = countBlocks(fp);
-        s.hasWater = findSlot(fp, "water_bucket") >= 0;
-        s.hasAnvil = findSlot(fp, "anvil") >= 0;
-        s.damagedGear = hasDamagedGear(fp);
-        s.torches = countItem(fp, "torch");
-        s.tnt = countItem(fp, "tnt");
-        s.nearEnemyContainer = hasContainerNear(lvl, fp, 8);
-        s.allyDistance = nearestAllyDistance(fp, t);
-        s.selfHpPct = fp.getHealth() / Math.max(1.0, fp.getMaxHealth());
-        s.targetStandingOnSolid = t != null && !lvl.getBlockState(
-                BlockPos.containing(t.getX(), t.getY() - 0.5, t.getZ())).isAir();
-        s.targetOverWater = t != null && t.isInWater();
-        s.narrowGround = false;
-        long now = System.currentTimeMillis();
-        s.explosionAllowed = brain != null
-                && brain.perf.canExplosion(now)
-                && brain.world.friendlyDistance >= brain.cfg.friendlyFireSafeDistance;
-        return s;
-    }
-
-    private long srvClock(ServerPlayer fp) {
-        MinecraftServer s = server;
-        if (s == null) return 0;
-        return s.overworld().getOverworldClockTime() % 24000L;
-    }
-
-    private static boolean hasDamagedGear(ServerPlayer fp) {
-        var inv = fp.getInventory();
-        for (int i = 0; i < inv.getContainerSize(); i++) {
-            var st = inv.getItem(i);
-            if (!st.isEmpty() && st.isDamageableItem() && st.getDamageValue() > 0) return true;
-        }
-        return false;
-    }
-
-    private static boolean hasFireNear(ServerLevel lvl, ServerPlayer fp, int r) {
-        BlockPos c = fp.blockPosition();
-        for (BlockPos p : BlockPos.betweenClosed(c.offset(-r, -2, -r), c.offset(r, 2, r))) {
-            if (lvl.getBlockState(p).getBlock() == net.minecraft.world.level.block.Blocks.FIRE) return true;
-        }
-        return false;
-    }
-
-    private static boolean hasContainerNear(ServerLevel lvl, ServerPlayer fp, int r) {
-        BlockPos c = fp.blockPosition();
-        for (BlockPos p : BlockPos.betweenClosed(c.offset(-r, -2, -r), c.offset(r, 2, r))) {
-            var b = lvl.getBlockState(p).getBlock();
-            if (b == net.minecraft.world.level.block.Blocks.CHEST
-                    || b == net.minecraft.world.level.block.Blocks.BARREL
-                    || b == net.minecraft.world.level.block.Blocks.HOPPER) return true;
-        }
-        return false;
-    }
-
-    private static BlockPos findContainerNear(ServerLevel lvl, ServerPlayer fp, int r) {
-        BlockPos c = fp.blockPosition();
-        BlockPos best = null;
-        double bd = 1e9;
-        for (BlockPos p : BlockPos.betweenClosed(c.offset(-r, -2, -r), c.offset(r, 2, r))) {
-            var b = lvl.getBlockState(p).getBlock();
-            if (b == net.minecraft.world.level.block.Blocks.CHEST
-                    || b == net.minecraft.world.level.block.Blocks.BARREL
-                    || b == net.minecraft.world.level.block.Blocks.HOPPER) {
-                double d = p.distToCenterSqr(fp.getX(), fp.getY(), fp.getZ());
-                if (d < bd) { bd = d; best = p.immutable(); }
-            }
-        }
-        return best;
-    }
-
-    private static double nearestAllyDistance(ServerPlayer fp, ServerPlayer target) {
-        MinecraftServer s = ((ServerLevel) fp.level()).getServer();
-        if (s == null) return 0;
-        double best = 0;
-        for (ServerPlayer p : s.getPlayerList().getPlayers()) {
-            if (p == fp || p == target) continue;
-            if (!p.isAlive()) continue;
-            double d = Math.sqrt(fp.distanceToSqr(p));
-            if (d <= 16 && (best == 0 || d < best)) best = d;
-        }
-        return best;
-    }
-
-    private static ServerPlayer nearestAlly(ServerPlayer fp, ServerPlayer target) {
-        MinecraftServer s = ((ServerLevel) fp.level()).getServer();
-        if (s == null) return null;
-        ServerPlayer best = null;
-        double bd = 1e9;
-        for (ServerPlayer p : s.getPlayerList().getPlayers()) {
-            if (p == fp || p == target) continue;
-            if (!p.isAlive()) continue;
-            double d = Math.sqrt(fp.distanceToSqr(p));
-            if (d <= 16 && d < bd) { bd = d; best = p; }
-        }
-        return best;
-    }
-
-    /** 从背包里取 1 个指定物品（真实扣减）；没有则返回 EMPTY。 */
-    private static net.minecraft.world.item.ItemStack takeOne(ServerPlayer fp, String suffix) {
-        int slot = findSlotStatic(fp, suffix);
-        if (slot < 0) return net.minecraft.world.item.ItemStack.EMPTY;
-        var st = fp.getInventory().getItem(slot);
-        if (st.isEmpty()) return net.minecraft.world.item.ItemStack.EMPTY;
-        var out = st.copyWithCount(1);
-        if (st.getCount() <= 1) fp.getInventory().setItem(slot, net.minecraft.world.item.ItemStack.EMPTY);
-        else st.shrink(1);
-        return out;
-    }
-
-    /** 静态版 findSlot（供静态辅助方法用，规则与原 findSlot 一致：按 id 后缀匹配）。 */
-    private static int findSlotStatic(ServerPlayer fp, String suffix) {
-        var inv = fp.getInventory();
-        for (int i = 0; i < inv.getContainerSize(); i++) {
-            var st = inv.getItem(i);
-            if (st.isEmpty()) continue;
-            String id = idOf(st);
-            if (id.isEmpty()) continue;
-            if (suffix.startsWith("_") ? id.contains(suffix) : id.endsWith(suffix)) return i;
-        }
-        return -1;
-    }
-
-    /**
-     * 执行一条工事动作。返回已落地的动作名（空串 = 没做）。
-     *
-     * @param lastAt 每个动作上次执行到的 tick，用于节流
-     */
-    private String applyFieldAction(ServerPlayer fp, ServerPlayer t, CombatBrain brain,
-                                    String tactic, double ux, double uz,
-                                    java.util.Map<String, Integer> lastAt, int tick) {
-        FieldPlan.Plan plan = FieldPlan.choose(tactic, fieldSituation(fp, t, brain));
-        if (!plan.ok()) return "";
-        Integer at = lastAt.get(plan.kind.name());
-        if (at != null && tick - at < FIELD_COOLDOWN_TICKS) return "";
-        String landed;
-        try {
-            landed = execField(fp, t, brain, plan, ux, uz);
-        } catch (Throwable th) {
-            landed = "";
-        }
-        if (landed == null || landed.isEmpty()) return "";
-        lastAt.put(plan.kind.name(), tick);
-        return landed;
-    }
-
-    private String execField(ServerPlayer fp, ServerPlayer t, CombatBrain brain,
-                             FieldPlan.Plan plan, double ux, double uz) {
-        ServerLevel lvl = (ServerLevel) fp.level();
-        switch (plan.kind) {
-            case BRIDGE: {
-                int placed = 0;
-                for (int i = 1; i <= plan.repeat + 1 && placed < plan.repeat; i++) {
-                    BlockPos at = BlockPos.containing(fp.getX() + ux * i, fp.getY() - 0.5,
-                            fp.getZ() + uz * i);
-                    var st = lvl.getBlockState(at);
-                    if (!st.isAir() && st.getBlock() != net.minecraft.world.level.block.Blocks.WATER) continue;
-                    if (!placeFromInventory(fp, lvl, at)) continue;
-                    placed++;
-                }
-                return placed > 0 ? "BRIDGE" + placed : "";
-            }
-            case WALL: {
-                int placed = 0;
-                BlockPos base = BlockPos.containing(fp.getX() + ux * 2.0, fp.getY(), fp.getZ() + uz * 2.0);
-                for (int dy = 1; dy >= 0 && placed < plan.repeat; dy--) {
-                    BlockPos at = base.above(dy);
-                    if (!lvl.getBlockState(at).isAir()) continue;
-                    if (!placeFromInventory(fp, lvl, at)) continue;
-                    placed++;
-                }
-                return placed > 0 ? "WALL" + placed : "";
-            }
-            case FIRE_FIGHT: {
-                int out = 0;
-                BlockPos c = fp.blockPosition();
-                boolean water = findSlot(fp, "water_bucket") >= 0;
-                for (BlockPos p : BlockPos.betweenClosed(c.offset(-5, -2, -5), c.offset(5, 2, 5))) {
-                    if (out >= 3) break;
-                    if (lvl.getBlockState(p).getBlock() != net.minecraft.world.level.block.Blocks.FIRE) continue;
-                    BlockPos at = p.immutable();
-                    if (water) {
-                        lvl.setBlockAndUpdate(at, net.minecraft.world.level.block.Blocks.WATER.defaultBlockState());
-                        int slot = findSlot(fp, "water_bucket");
-                        if (slot >= 0) {
-                            var st = fp.getInventory().getItem(slot);
-                            st.shrink(1);
-                            /* 倒水后原版会留下空桶，这里一并还回去，避免"桶凭空消失" */
-                            giveItem(fp.getInventory(),
-                                    net.minecraft.world.item.Items.BUCKET, 1);
-                        }
-                    } else {
-                        if (!placeFromInventory(fp, lvl, at)) continue;
-                    }
-                    out++;
-                }
-                return out > 0 ? "FIRE_FIGHT" + out : "";
-            }
-            case REPAIR: {
-                /* 1) 立铁砧（真实消耗一个铁砧物品） */
-                BlockPos anvilAt = BlockPos.containing(fp.getX() + ux * 1.5, fp.getY(),
-                        fp.getZ() + uz * 1.5);
-                boolean anvilPlaced = false;
-                if (lvl.getBlockState(anvilAt).isAir() && findSlot(fp, "anvil") >= 0) {
-                    lvl.setBlockAndUpdate(anvilAt, net.minecraft.world.level.block.Blocks.ANVIL.defaultBlockState());
-                    int slot = findSlot(fp, "anvil");
-                    if (slot >= 0) fp.getInventory().getItem(slot).shrink(1);
-                    anvilPlaced = true;
-                }
-                /* 2) 按原版铁砧规则合并两件同类装备（耐久相加 + 上限 5% 加成） */
-                int repaired = 0;
-                var inv = fp.getInventory();
-                for (int i = 0; i < inv.getContainerSize() && repaired == 0; i++) {
-                    var a = inv.getItem(i);
-                    if (a.isEmpty() || !a.isDamageableItem() || a.getDamageValue() <= 0) continue;
-                    for (int j = 0; j < inv.getContainerSize(); j++) {
-                        if (j == i) continue;
-                        var b = inv.getItem(j);
-                        if (b.isEmpty() || !idOf(b).equals(idOf(a))) continue;
-                        int max = a.getMaxDamage();
-                        int remainA = Math.max(0, max - a.getDamageValue());
-                        int remainB = Math.max(0, max - b.getDamageValue());
-                        int total = Math.min(max, (int) (remainA + remainB + max * 0.05));
-                        a.setDamageValue(max - total);
-                        if (b.getCount() <= 1) inv.setItem(j, net.minecraft.world.item.ItemStack.EMPTY);
-                        else b.shrink(1);
-                        repaired++;
-                        break;
-                    }
-                }
-                if (repaired == 0 && !anvilPlaced) return "";
-                return "REPAIR" + (anvilPlaced ? "+ANVIL" : "") + (repaired > 0 ? "+FIXED" : "");
-            }
-            case HOSPITAL: {
-                ServerPlayer ally = nearestAlly(fp, t);
-                if (ally == null) return "";
-                /* 营火当救护点标记（真实方块，不治疗——原版营火不回血，别假装） */
-                BlockPos cfire = BlockPos.containing(fp.getX() + 1.0, fp.getY(), fp.getZ());
-                boolean cf = false;
-                if (lvl.getBlockState(cfire).isAir()) {
-                    lvl.setBlockAndUpdate(cfire, net.minecraft.world.level.block.Blocks.CAMPFIRE.defaultBlockState());
-                    cf = true;
-                }
-                var stack = takeOne(fp, "golden_apple");
-                if (stack.isEmpty()) stack = takeOne(fp, "enchanted_golden_apple");
-                if (stack.isEmpty()) return cf ? "HOSPITAL" : "";
-                var ie = new net.minecraft.world.entity.item.ItemEntity(lvl,
-                        ally.getX(), ally.getY() + 1.2, ally.getZ(), stack);
-                lvl.addFreshEntity(ie);
-                return "HOSPITAL+AID";
-            }
-            case SUPPLY_LINE: {
-                BlockPos at = BlockPos.containing(fp.getX() + ux * 1.5, fp.getY(), fp.getZ() + uz * 1.5);
-                var chestItem = findSlot(fp, "chest");
-                if (chestItem >= 0 && lvl.getBlockState(at).isAir()) {
-                    lvl.setBlockAndUpdate(at, net.minecraft.world.level.block.Blocks.CHEST.defaultBlockState());
-                    fp.getInventory().getItem(chestItem).shrink(1);
-                } else if (lvl.getBlockState(at).getBlock() != net.minecraft.world.level.block.Blocks.CHEST) {
-                    BlockPos near = findContainerNear(lvl, fp, 6);
-                    if (near == null) return "";
-                    at = near;
-                }
-                var c = containerAt(lvl, at);
-                if (c == null) return "";
-                int moved = 0;
-                for (int pass = 0; pass < 2; pass++) {
-                    String want = pass == 0 ? "arrow" : "bread";
-                    for (int i = 0; i < fp.getInventory().getContainerSize() && moved < 2; i++) {
-                        var st = fp.getInventory().getItem(i);
-                        if (st.isEmpty() || !idOf(st).endsWith(want)) continue;
-                        var give = st.copy();
-                        for (int k = 0; k < c.getContainerSize(); k++) {
-                            if (c.getItem(k).isEmpty()) { c.setItem(k, give); moved++; st.setCount(0); break; }
-                        }
-                        if (moved > 0) break;
-                    }
-                }
-                return moved > 0 ? "SUPPLY_LINE" + moved : "";
-            }
-            case AIRDROP: {
-                if (t == null) return "";
-                int moved = 0;
-                for (String want : new String[]{"arrow", "bread", "golden_apple"}) {
-                    var stack = takeOne(fp, want);
-                    if (stack.isEmpty()) continue;
-                    var ie = new net.minecraft.world.entity.item.ItemEntity(lvl,
-                            t.getX(), t.getY() + 5.0, t.getZ(), stack);
-                    ie.setDeltaMovement(0.0, -0.15, 0.0);
-                    lvl.addFreshEntity(ie);
-                    moved++;
-                }
-                return moved > 0 ? "AIRDROP" + moved : "";
-            }
-            case NIGHT_WATCH: {
-                if (t == null) return "";
-                int placed = 0;
-                int[][] off = {{2, 0}, {-2, 0}, {0, 2}, {0, -2}};
-                for (int[] o : off) {
-                    if (placed >= plan.repeat) break;
-                    BlockPos at = BlockPos.containing(fp.getX() + o[0], fp.getY(), fp.getZ() + o[1]);
-                    if (!lvl.getBlockState(at).isAir()) continue;
-                    if (!lvl.getBlockState(at.below()).isSolid()) continue;
-                    if (findSlot(fp, "torch") < 0) break;
-                    lvl.setBlockAndUpdate(at, net.minecraft.world.level.block.Blocks.TORCH.defaultBlockState());
-                    int slot = findSlot(fp, "torch");
-                    if (slot >= 0) fp.getInventory().getItem(slot).shrink(1);
-                    placed++;
-                }
-                fp.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, t.getEyePosition());
-                return placed > 0 ? "NIGHT_WATCH" + placed : "";
-            }
-            case TOWER: {
-                if (fp.onGround()) {
-                    fp.jumpFromGround();
-                    return "";
-                }
-                BlockPos below = BlockPos.containing(fp.getX(), fp.getY() - 1.2, fp.getZ());
-                if (!lvl.getBlockState(below).isAir()) return "";
-                return placeFromInventory(fp, lvl, below) ? "TOWER" : "";
-            }
-            case AIRSTRIKE: {
-                if (t == null || !brain.perf.canExplosion(System.currentTimeMillis())) return "";
-                var tntStack = takeOne(fp, "tnt");
-                if (tntStack.isEmpty()) return "";
-                var primed = new net.minecraft.world.entity.item.PrimedTnt(lvl,
-                        t.getX(), t.getY() + 6.0, t.getZ(), fp);
-                primed.setFuse(70);
-                lvl.addFreshEntity(primed);
-                brain.perf.markExplosion(System.currentTimeMillis());
-                return "AIRSTRIKE";
-            }
-            case PITFALL: {
-                if (t == null) return "";
-                BlockPos under = BlockPos.containing(t.getX(), t.getY() - 0.5, t.getZ());
-                if (lvl.getBlockState(under).isAir()) return "";
-                lvl.destroyBlock(under, true, fp, 512);
-                return "PITFALL";
-            }
-            case CUT_SUPPLY: {
-                BlockPos at = findContainerNear(lvl, fp, 8);
-                if (at == null) return "";
-                lvl.destroyBlock(at, true, fp, 512);
-                return "CUT_SUPPLY";
-            }
-            case AMBUSH: {
-                fp.setShiftKeyDown(true);
-                if (t != null) {
-                    fp.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES,
-                            t.getEyePosition());
-                }
-                return "AMBUSH";
-            }
-            case SCORCHED: {
-                if (!brain.perf.canExplosion(System.currentTimeMillis())) return "";
-                BlockPos behind = BlockPos.containing(fp.getX() - ux * 2.0, fp.getY() - 0.5,
-                        fp.getZ() - uz * 2.0);
-                if (!lvl.getBlockState(behind).isAir()) {
-                    lvl.destroyBlock(behind, true, fp, 512);
-                    return "SCORCHED";
-                }
-                var tntStack = takeOne(fp, "tnt");
-                if (tntStack.isEmpty()) return "";
-                var primed = new net.minecraft.world.entity.item.PrimedTnt(lvl,
-                        fp.getX() - ux * 1.5, fp.getY(), fp.getZ() - uz * 1.5, fp);
-                primed.setFuse(40);
-                lvl.addFreshEntity(primed);
-                brain.perf.markExplosion(System.currentTimeMillis());
-                return "SCORCHED+TNT";
-            }
-            case DENY_WATER: {
-                int placed = 0;
-                for (int i = 1; i <= 3; i++) {
-                    BlockPos at = BlockPos.containing(fp.getX() + ux * i, fp.getY() - 0.5,
-                            fp.getZ() + uz * i);
-                    if (lvl.getBlockState(at).getBlock() != net.minecraft.world.level.block.Blocks.WATER) continue;
-                    if (!placeFromInventory(fp, lvl, at)) continue;
-                    placed++;
-                }
-                return placed > 0 ? "DENY_WATER" + placed : "";
-            }
-            default:
-                return "";
-        }
-    }
-
-    /** 从背包拿一块方块放到指定位置（真实扣减）。 */
-    private static boolean placeFromInventory(ServerPlayer fp, ServerLevel lvl, BlockPos at) {
-        int slot = -1;
-        var inv = fp.getInventory();
-        for (int i = 0; i < inv.getContainerSize(); i++) {
-            var st = inv.getItem(i);
-            if (!st.isEmpty() && st.getItem() instanceof net.minecraft.world.item.BlockItem) { slot = i; break; }
-        }
-        if (slot < 0) return false;
-        var st = inv.getItem(slot);
-        if (!(st.getItem() instanceof net.minecraft.world.item.BlockItem bi)) return false;
-        lvl.setBlockAndUpdate(at, bi.getBlock().defaultBlockState());
-        st.shrink(1);
-        return true;
-    }
-
-
-    /**
-     * 背包整理动作落地：只做安全且可逆的三类（换武器 / 穿护甲 / 合并堆叠）。
-     * 拾取由走路自然发生，丢弃只允许玩家显式触发，这里都不碰。
-     */
-    private String applyBackpackAction(ServerPlayer fp, String action) {
-        if (action == null || action.isEmpty()) return "";
-        switch (action) {
-            case "SWAP_WEAPON":
-            case "EMERGENCY_SWAP_WEAPON": {
-                int bestSlot = -1;
-                double bestDmg = -1;
-                for (int i = 0; i < fp.getInventory().getContainerSize(); i++) {
-                    var st = fp.getInventory().getItem(i);
-                    if (st.isEmpty()) continue;
-                    double dmg = meleeOf(st);
-                    if (dmg > bestDmg) {
-                        bestDmg = dmg;
-                        bestSlot = i;
-                    }
-                }
-                if (bestSlot < 0 || bestDmg <= 1) return "";
-                int hb = moveToHotbar(fp, bestSlot);
-                if (hb < 0) return "";
-                selectHotbar(fp, hb);
-                return action;
-            }
-            case "SWAP_ARMOR": {
-                String[] ids = {"helmet", "chestplate", "leggings", "boots"};
-                int done = 0;
-                for (int i = 0; i < fp.getInventory().getContainerSize(); i++) {
-                    var st = fp.getInventory().getItem(i);
-                    if (st.isEmpty()) continue;
-                    String path = st.getItem().toString().toLowerCase();
-                    for (int k = 0; k < ids.length; k++) {
-                        if (!path.contains(ids[k])) continue;
-                        var slot = k == 0 ? net.minecraft.world.entity.EquipmentSlot.HEAD
-                                : k == 1 ? net.minecraft.world.entity.EquipmentSlot.CHEST
-                                : k == 2 ? net.minecraft.world.entity.EquipmentSlot.LEGS
-                                : net.minecraft.world.entity.EquipmentSlot.FEET;
-                        var worn = fp.getItemBySlot(slot);
-                        if (armorTier(path) <= armorTier(worn.getItem().toString().toLowerCase())) continue;
-                        fp.setItemSlot(slot, st.copyWithCount(1));
-                        if (st.getCount() <= 1) fp.getInventory().setItem(i, net.minecraft.world.item.ItemStack.EMPTY);
-                        else st.shrink(1);
-                        done++;
-                    }
-                }
-                return done > 0 ? "SWAP_ARMOR" : "";
-            }
-            case "ORGANIZE_STACKS": {
-                int merged = 0;
-                for (int i = 0; i < fp.getInventory().getContainerSize(); i++) {
-                    var a = fp.getInventory().getItem(i);
-                    if (a.isEmpty() || a.getMaxStackSize() <= 1) continue;
-                    for (int j = i + 1; j < fp.getInventory().getContainerSize(); j++) {
-                        var b = fp.getInventory().getItem(j);
-                        if (b.isEmpty() || b.getItem() != a.getItem()
-                                || b.getDamageValue() != a.getDamageValue()) continue;
-                        int room = a.getMaxStackSize() - a.getCount();
-                        if (room <= 0) break;
-                        int move = Math.min(room, b.getCount());
-                        a.grow(move);
-                        if (b.getCount() - move <= 0) fp.getInventory().setItem(j, net.minecraft.world.item.ItemStack.EMPTY);
-                        else b.shrink(move);
-                        merged++;
-                    }
-                }
-                return merged > 0 ? "ORGANIZE_STACKS" : "";
-            }
-            default:
-                return "";
-        }
-    }
-
-    /** 粗略近战伤害估计：按物品名分档（够用来选"该拿哪把"）。 */
-    private static double meleeOf(net.minecraft.world.item.ItemStack st) {
-        String p = st.getItem().toString().toLowerCase();
-        if (p.contains("netherite_sword") || p.contains("netherite_axe")) return 10;
-        if (p.contains("diamond_sword") || p.contains("diamond_axe")) return 9;
-        if (p.contains("iron_sword") || p.contains("iron_axe")) return 8;
-        if (p.contains("stone_sword") || p.contains("stone_axe")) return 7;
-        if (p.contains("golden_sword") || p.contains("golden_axe")) return 6;
-        if (p.contains("sword") || p.contains("axe") || p.contains("trident")) return 6;
-        if (p.contains("mace")) return 8;
-        return 1;
-    }
-
-    private static int armorTier(String path) {
-        if (path.contains("netherite")) return 5;
-        if (path.contains("diamond")) return 4;
-        if (path.contains("iron")) return 3;
-        if (path.contains("chainmail")) return 2;
-        if (path.contains("golden") || path.contains("gold")) return 1;
-        if (path.contains("leather") || path.contains("turtle")) return 1;
-        return 0;
-    }
-
-    /* ==================================================================== */
-    /*  准则层对外接口：/doctrine /manage /learning                          */
-    /* ==================================================================== */
-
-    /** GET /doctrine?name=&style=&target=  当前风格/兵种/战术/世界/记忆/学习快照。 */
-    public String doctrine(String fakeName, String styleParam, String targetName) {
-        MinecraftServer srv = server;
-        if (srv == null) return Json.obj("ok", "false", "error", Json.q("服务器未就绪"));
-        EntityPlayerMPFake fp = findFake(fakeName);
-        if (fp == null) return Json.obj("ok", "false", "error", Json.q("没有假人 " + fakeName));
-        CombatTypes.Style style = CombatTypes.Style.parse(styleParam);
-        if (style == null) style = CombatTypes.Style.SURVIVOR;
-        File cfgFile = new File(srv.getServerDirectory().toFile(), "mc-agent/doctrine.properties");
-        CombatDoctrine.Config cfg = CombatDoctrine.Config.defaults().attach(cfgFile);
-        CombatBrain brain = new CombatBrain(srv.getServerDirectory().toFile(), style, cfg);
-
-        final String[] err = new String[1];
-        String e = call(() -> {
-            ServerPlayer t = targetName == null || targetName.isEmpty()
-                    ? null : srv.getPlayerList().getPlayerByName(targetName);
-            senseWorld(fp, t, brain.world);
-            brain.setInventory(itemInfos(fp));
-            CombatBrain.PlayerState bps = new CombatBrain.PlayerState(
-                    fp.getX(), fp.getY(), fp.getZ(), fp.getHealth(), fp.getMaxHealth());
-            bps.onFire = fp.isOnFire();
-            bps.inWater = fp.isInWater();
-            bps.airborne = !fp.onGround();
-            bps.mainHand = idOf(fp.getMainHandItem());
-            bps.alliesNear = countAllies(fp, t);
-            List<CombatBrain.EnemyState> bes = new ArrayList<>();
-            if (t != null) {
-                bes.add(new CombatBrain.EnemyState(targetName, "player",
-                        t.getX(), t.getY(), t.getZ(), t.getHealth(), t.getMaxHealth(),
-                        false, t.isBlocking(), !t.onGround()));
-            }
-            brain.tick(bps, bes);
-        }, 3000);
-        if (e != null) return Json.obj("ok", "false", "error", Json.q(e));
-        if (err[0] != null) return Json.obj("ok", "false", "error", Json.q(err[0]));
-        return Json.obj("ok", "true",
-                "fake", Json.q(fakeName),
-                "target", Json.q(targetName == null ? "" : targetName),
-                "doctrine", brain.doctrineJson(),
-                "exec", execSupportJson(brain.tactics));
-    }
-
-    /**
-     * 执行层落地自检：56 条战术的 micro 是否都能在 CombatCore 拿到基权重。
-     * 这是"准则层选得出 → 执行层真能出招"的运行时硬校验，缺一条即 exposed。
-     */
-    public String execSupportJson() {
-        return execSupportJson(null);
-    }
-
-    /** 带连招绑定的版本：顺带校验"当前连招每一步的 micro 执行层都认"。 */
-    public String execSupportJson(CombatDoctrine.TacticEngine eng) {
-        int total = 0;
-        int unsupported = 0;
-        java.util.LinkedHashSet<String> micros = new java.util.LinkedHashSet<>();
-        StringBuilder bad = new StringBuilder();
-        for (CombatTypes.Tactic t : CombatTypes.Tactic.values()) {
-            total++;
-            micros.add(t.micro());
-            if (!CombatCore.supportsMicro(t.micro())) {
-                unsupported++;
-                if (bad.length() > 0) bad.append(',');
-                bad.append(Json.q(t.name() + "->" + t.micro()));
-            }
-        }
-        StringBuilder combo = new StringBuilder();
-        int comboBroken = 0;
-        if (eng != null) {
-            for (CombatTypes.Tactic t : eng.comboPlan()) {
-                if (combo.length() > 0) combo.append(',');
-                combo.append(Json.q(t.name() + "->" + t.micro()));
-                if (!CombatCore.supportsMicro(t.micro())) comboBroken++;
-            }
-        }
-        return Json.obj(
-                "tactics", Integer.toString(total),
-                "micros", Integer.toString(micros.size()),
-                "broken", Integer.toString(unsupported),
-                "brokenList", "[" + bad + "]",
-                "combo", "[" + combo + "]",
-                "comboBroken", Integer.toString(comboBroken),
-                "ok", unsupported == 0 && micros.size() == 7 && comboBroken == 0 ? "true" : "false");
-    }
-
-    /** GET /manage?name=&drop=  （drop 默认 false；为 true 才真的丢垃圾） */
-    public String manage(String fakeName, boolean drop) {
-        MinecraftServer srv = server;
-        if (srv == null) return Json.obj("ok", "false", "error", Json.q("服务器未就绪"));
-        EntityPlayerMPFake fp = findFake(fakeName);
-        if (fp == null) return Json.obj("ok", "false", "error", Json.q("没有假人 " + fakeName));
-
-        File cfgFile = new File(srv.getServerDirectory().toFile(), "mc-agent/doctrine.properties");
-        CombatDoctrine.Config cfg = CombatDoctrine.Config.defaults().attach(cfgFile);
-        CombatOps.Backpack backpack = new CombatOps.Backpack(cfg);
-        List<CombatData.ItemInfo> inv = itemInfos(fp);
-        List<String> actions = backpack.actions(inv, false, drop);
-
-        int dropped = 0;
-        if (drop) {
-            final int[] cnt = new int[1];
-            call(() -> {
-                var invH = fp.getInventory();
-                for (int i = 0; i < invH.getContainerSize(); i++) {
-                    var st = invH.getItem(i);
-                    if (st.isEmpty()) continue;
-                    String id = idOf(st);
-                    CombatTypes.ItemKind kind = itemKindOf(id);
-                    boolean junk = kind == CombatTypes.ItemKind.JUNK;
-                    if (!junk) continue;
-                    fp.drop(st.copy(), false);
-                    st.shrink(st.getCount());
-                    cnt[0]++;
-                }
-            }, 3000);
-            dropped = cnt[0];
-        }
-
-        StringBuilder sb = new StringBuilder("[");
-        for (String a : actions) {
-            if (sb.length() > 1) sb.append(',');
-            sb.append(Json.q(a));
-        }
-        sb.append(']');
-        return Json.obj("ok", "true",
-                "fake", Json.q(fakeName),
-                "actions", sb.toString(),
-                "dropped", String.valueOf(dropped),
-                "items", String.valueOf(inv.size()),
-                "value", String.valueOf(brainValue(inv)));
-    }
-
-    private static int brainValue(List<CombatData.ItemInfo> inv) {
-        int v = 0;
-        for (CombatData.ItemInfo it : inv) v += CombatOps.Backpack.value(it);
-        return v;
-    }
-
-    /** GET /learning  敌人画像 / 自身训练 / 战斗记忆摘要（从落盘目录直读）。 */
-    public String learningInfo() {
-        MinecraftServer srv = server;
-        if (srv == null) return Json.obj("ok", "false", "error", Json.q("服务器未就绪"));
-        File cfgFile = new File(srv.getServerDirectory().toFile(), "mc-agent/doctrine.properties");
-        CombatDoctrine.Config cfg = CombatDoctrine.Config.defaults().attach(cfgFile);
-        File dir = new File(srv.getServerDirectory().toFile(), "mc-agent/doctrine");
-        CombatOps.Learning learning = new CombatOps.Learning(cfg, dir);
-
-        StringBuilder sb = new StringBuilder("{");
-        sb.append("\"enemies\":").append(learning.enemies().size()).append(',');
-        sb.append("\"winRate\":").append(CombatEngine.fmt(learning.winRate())).append(',');
-        sb.append("\"bestWeapon\":").append(Json.q(learning.bestWeapon())).append(',');
-        sb.append("\"topDeathCause\":").append(Json.q(learning.topDeathCause())).append(',');
-        sb.append("\"battles\":").append(learning.self().battles).append(',');
-        sb.append("\"wins\":").append(learning.self().wins).append(',');
-        sb.append("\"losses\":").append(learning.self().losses).append(',');
-        sb.append("\"profiles\":[");
-        boolean first = true;
-        for (CombatData.EnemyProfile p : learning.enemies().values()) {
-            if (!first) sb.append(',');
-            first = false;
-            sb.append("{")
-                    .append("\"id\":").append(Json.q(p.id)).append(',')
-                    .append("\"encounters\":").append(p.encounters).append(',')
-                    .append("\"kills\":").append(p.kills).append(',')
-                    .append("\"deaths\":").append(p.deaths).append(',')
-                    .append("\"threat\":").append(CombatEngine.fmt(p.threatScore())).append(',')
-                    .append("\"pattern\":").append(Json.q(p.topPattern())).append(',')
-                    .append("\"counter\":").append(Json.q(learning.counter(p.id)))
-                    .append("}");
-        }
-        sb.append("],\"styleLearning\":{");
-        boolean firstStyle = true;
-        for (Map.Entry<String, double[]> e : CombatCore.Learning.snapshot().entrySet()) {
-            if (!firstStyle) sb.append(',');
-            firstStyle = false;
-            double[] v = e.getValue();
-            sb.append(Json.q(e.getKey())).append(":{")
-                    .append("\"fights\":").append((long) v[0]).append(',')
-                    .append("\"ticks\":").append((long) v[1]).append(',')
-                    .append("\"dealt\":").append(CombatEngine.fmt(v[2])).append(',')
-                    .append("\"taken\":").append(CombatEngine.fmt(v[3])).append(',')
-                    .append("\"defenseBias\":").append(CombatEngine.fmt(CombatCore.Learning.defenseBias(e.getKey())))
-                    .append('}');
-        }
-        sb.append("}}");
-        return Json.obj("ok", "true", "learning", sb.toString(),
-                "dir", Json.q(dir.getAbsolutePath()));
-    }
-
-    /* /brain?name=&target=&seconds=&model=
-     * 本地模型（Ollama）驱动的战斗循环：每轮把战场状态喂给模型，模型回一个动作，立刻执行。
-     * CPU 推理约 5~8 秒一次决策，所以节奏天然是"慢思考"，不是每 tick。 */
-    public String brainLoop(String fakeName, String targetName, int seconds, String model) {
-        MinecraftServer srv = server;
-        if (srv == null) return Json.obj("ok", "false", "error", Json.q("服务器未就绪"));
-        EntityPlayerMPFake fp = findFake(fakeName);
-        if (fp == null) return Json.obj("ok", "false", "error", Json.q("没有假人 " + fakeName));
-        int secs = Math.max(2, Math.min(120, seconds));
-        String brain = (model == null || model.isEmpty()) ? brainModel : model;
-
-        String[] allowed = {"ATTACK", "APPROACH", "RETREAT", "CLIMB", "LOOK"};
-        Map<String, Integer> counts = new LinkedHashMap<>();
-        StringBuilder trace = new StringBuilder();
-        long deadline = System.currentTimeMillis() + secs * 1000L;
-        String err = null;
-        int decisions = 0;
-        int hits = 0;
-
-        while (System.currentTimeMillis() < deadline) {
-            final String[] state = new String[1];
-            final String[] bad = new String[1];
-
-            String e = call(() -> {
-                ServerPlayer t = srv.getPlayerList().getPlayerByName(targetName);
-                if (t == null) { bad[0] = "找不到玩家 " + targetName; return; }
-                if (!t.isAlive()) { bad[0] = "目标已经死了"; return; }
-                double d = Math.sqrt(fp.distanceToSqr(t));
-                state[0] = "you: hp=" + f1(fp.getHealth())
-                        + " y=" + f1(fp.getY())
-                        + " airborne=" + (!fp.onGround())
-                        + " mainHand=" + fp.getMainHandItem().getItem()
-                        + " | enemy: hp=" + f1(t.getHealth())
-                        + " distance=" + f1(d)
-                        + " dy=" + f1(t.getY() - fp.getY())
-                        + " lineOfSight=" + canSee(fp, t)
-                        + " enemyMainHand=" + t.getMainHandItem().getItem();
-            }, 3000);
-            if (e != null) { err = e; break; }
-            if (bad[0] != null) { err = bad[0]; break; }
-
-            String act = brainAction(state[0], brain, allowed, 30);
-            if (act == null) { err = "模型没有给出可用动作"; break; }
-            decisions++;
-            final String a = act;
-            final String[] applied = new String[1];
-            final boolean[] didHit = new boolean[1];
-
-            String e2 = call(() -> {
-                ServerPlayer t = srv.getPlayerList().getPlayerByName(targetName);
-                if (t == null || !t.isAlive()) return;
-                /* J1：brainLoop 也先清掉上一 tick 的碰撞超速。 */
-                capHorizontal(fp, MOVE_MAX_H);
-                double dx = t.getX() - fp.getX();
-                double dz = t.getZ() - fp.getZ();
-                double d = Math.sqrt(dx * dx + dz * dz);
-                double ux = d > 1e-4 ? dx / d : 0;
-                double uz = d > 1e-4 ? dz / d : 0;
-                switch (a) {
-                    case "ATTACK": {
-                        fp.lookAt(EntityAnchorArgument.Anchor.EYES, t.getEyePosition());
-                        if (d <= 4.5 && canSee(fp, t)) {
-                            float before = t.getHealth();
-                            fp.attack(t);
-                            fp.resetAttackStrengthTicker();
-                            fp.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
-                            RewardSystem.recordDamageDealt(fp.getGameProfile().name(),
-                                    Math.max(0, before - t.getHealth()),
-                                    before > 0 && t.isDeadOrDying());
-                            applied[0] = "hit";
-                            didHit[0] = true;
-                        } else {
-                            pushCapped(fp, ux * 0.35, uz * 0.35, MOVE_MAX_H);
-                            applied[0] = "chase";
-                        }
-                        faceDirection(fp, dx, dz);
-                        break;
-                    }
-                    case "APPROACH": {
-                        pushCapped(fp, ux * 0.35, uz * 0.35, MOVE_MAX_H);
-                        faceDirection(fp, dx, dz);
-                        applied[0] = "approach";
-                        break;
-                    }
-                    case "RETREAT": {
-                        pushCapped(fp, -ux * 0.4, -uz * 0.4, MOVE_MAX_H);
-                        /* 后撤时保持正面朝目标（原版按 S 后退不会把身体转过去）。 */
-                        faceDirection(fp, dx, dz);
-                        applied[0] = "retreat";
-                        break;
-                    }
-                    case "CLIMB": {
-                        pushCapped(fp, 0, 0.6, 0, MOVE_MAX_H);
-                        faceDirection(fp, dx, dz);
-                        applied[0] = "climb";
-                        break;
-                    }
-                    default: {
-                        faceDirection(fp, dx, dz);
-                        applied[0] = "look";
-                    }
-                }
-            }, 3000);
-            if (e2 != null) { err = e2; break; }
-            if (didHit[0]) hits++;
-            counts.merge(a, 1, Integer::sum);
-            trace.append(a).append(':').append(applied[0]).append("  ");
-        }
-
-        StringBuilder acts = new StringBuilder("{");
-        for (Map.Entry<String, Integer> en : counts.entrySet()) {
-            if (acts.length() > 1) acts.append(',');
-            acts.append(Json.q(en.getKey())).append(':').append(en.getValue());
-        }
-        acts.append('}');
-
-        return Json.obj("ok", err == null ? "true" : "false",
-                "fake", Json.q(fakeName),
-                "target", Json.q(targetName),
-                "model", Json.q(brain),
-                "decisions", String.valueOf(decisions),
-                "hits", String.valueOf(hits),
-                "actions", acts.toString(),
-                "trace", Json.q(trace.toString().trim()),
-                "seconds", String.valueOf(secs),
-                "reason", Json.q(err == null ? "" : err));
-    }
-
-    private static String f1(double v) {
-        return String.format(Locale.ROOT, "%.1f", v);
-    }
-
-    /** 最近一次模型调用的状态：ready / warming / broken，给外行看的，不是给日志看的。 */
+    /** 最近一次模型调用的状态：ready / broken，给外行看的，不是给日志看的。 */
     static volatile String lastBrainState = "unknown";
 
-    /** 只问模型、不动手，用来验证模型链路。 */
+    /** 只问云端模型、不动手，用来验证 API 链路。 */
     public String brainAsk(String model, String question) { return brainAsk(model, question, 120); }
 
-    /**
-     * 战斗动作：配了 brain.microModel 时，小模型只负责「撤退/继续」这一个子战术，
-     * 剩下的近战/接近/爬高仍由规则兜底；这样小模型判错一次也不会把整套动作带偏。
-     */
-    private String brainAction(String state, String model, String[] allowed, int timeoutSec) {
-        if (!brainMicroModel.isEmpty() && state != null && state.contains("you: hp=")) {
-            Brain.Decision d = Brain.askMicroRetreat(brainMicroModel, state,
-                    Math.max(10, Math.min(timeoutSec, 30)));
-            if (d != null && "RETREAT".equalsIgnoreCase(d.action)) {
-                return "RETREAT";
-            }
-            String rule = Brain.ruleAction(state);
-            if (rule != null) return rule;
-        }
-        return Brain.askAction(model, state, allowed, timeoutSec);
-    }
-
-    /** 同上，但超时秒数可指定：自动化想快速验「超时被标成 warming 而不是 broken」时用得上。 */
+    /** 同上，但超时秒数可指定；只验证云端大模型 API，不再有本地小模型/动作决策分支。 */
     public String brainAsk(String model, String question, int timeoutSecArg) {
-        /*
-         * 本地大模型第一次加载要把几 GB 权重塞进显存，30 秒经常不够，
-         * 旧版把这种「冷启动超时」报成 ok:false，看起来像链路断了。
-         * 现在给 120 秒，并把「是不是正好卡在超时线上」单独标出来。
-         */
         final int timeoutSec = timeoutSecArg > 0 ? timeoutSecArg : 120;
         long t0 = System.currentTimeMillis();
-        String[] allowed = {"ATTACK", "APPROACH", "RETREAT", "CLIMB", "LOOK"};
-        String act = brainAction(question == null || question.isEmpty()
-                        ? "you: hp=20.0 y=64.0 airborne=false mainHand=iron_sword | enemy: hp=20.0 distance=8.0 dy=4 lineOfSight=true enemyMainHand=iron_sword"
-                        : question,
-                model == null || model.isEmpty() ? brainModel : model, allowed, timeoutSec);
+        String q = (question == null || question.isEmpty()) ? "请用一句话确认你在工作" : question;
+        String m = (model == null || model.isEmpty()) ? Brain.model() : model.trim();
+        String reply = Brain.askRaw(m, "你是 Minecraft 模组里的模型连接测试助手，请直接简短回答。", q, 128, timeoutSec);
         long ms = System.currentTimeMillis() - t0;
-        boolean cold = act == null && ms >= (timeoutSec - 2) * 1000L;
-        String state = act != null ? "ready" : (cold ? "warming" : "broken");
+        String state = reply != null ? "ready" : "broken";
         lastBrainState = state;
         String err = Brain.lastError();
         String hint;
-        if (act != null) {
+        if (reply != null) {
             hint = "";
-        } else if (cold) {
-            hint = "超时到顶：本地模型多半还在冷启动，等它加载完再调一次";
+        } else if (err.contains("401") || err.contains("403")) {
+            hint = "API Key 无效或无权限：" + err;
         } else if (err.contains("402") || err.contains("余额") || err.contains("insufficient")
                 || err.contains("quota")) {
             hint = "模型端点余额不足/拒绝（HTTP 402）：" + err;
-        } else if (err.contains("404") || err.contains("not found") || err.contains("model")) {
-            hint = "模型不存在或未拉取：" + err;
+        } else if (err.contains("404") || err.contains("not found")) {
+            hint = "模型名或接口地址不存在：" + err;
         } else if (!err.isEmpty()) {
-            hint = "模型调用失败：" + err;
+            hint = "云端模型调用失败：" + err;
         } else {
-            hint = "没到超时就返回空：检查 brain.url / brain.model / 模型是否在 ollama list 里";
+            hint = "模型没有返回内容：检查 brain.apiKey / brain.baseUrl / brain.apiModel";
         }
-        return Json.obj("ok", act == null ? "false" : "true",
-                "action", Json.q(act == null ? "" : act),
+        return Json.obj("ok", reply == null ? "false" : "true",
                 "state", Json.q(state),
+                "model", Json.q(m),
+                "reply", Json.q(reply == null ? "" : reply),
                 "ms", String.valueOf(ms),
                 "timeoutSec", String.valueOf(timeoutSec),
-                "coldStartSuspected", cold ? "true" : "false",
-                /* 这一项必须走 Json.q：裸空串会拼出 "hint": 这种非法 JSON，整包都解析不了 */
                 "error", Json.q(err),
                 "hint", Json.q(hint));
     }

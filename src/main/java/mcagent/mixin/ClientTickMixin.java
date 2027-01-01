@@ -24,10 +24,5 @@ public abstract class ClientTickMixin {
         } catch (Throwable t) {
             /* 设置界面永远不能影响游戏主循环 */
         }
-        try {
-            mcagent.ShadowLogger.onTick((Minecraft) (Object) this);
-        } catch (Throwable t) {
-            /* 影子采集同样不允许影响主循环 */
-        }
     }
 }

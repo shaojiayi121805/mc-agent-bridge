@@ -39,13 +39,6 @@ final class McpServer {
                             + p("y", "number", "y 坐标") + ","
                             + p("z", "number", "z 坐标"),
                     "\"name\""),
-            tool("mc_kit", "给一个假人整套发装备（10 条命令一次执行）。",
-                    p("target", "string", "假人名"), "\"target\""),
-            tool("mc_fight", "让假人追击并攻击一个目标若干秒。",
-                    p("name", "string", "假人名") + ","
-                            + p("target", "string", "目标名或实体类型") + ","
-                            + p("seconds", "number", "持续秒数 1..30"),
-                    "\"name\",\"target\""),
             tool("mc_walk", "让假人寻路走到坐标（提交即返回，需轮询位置）。",
                     p("name", "string", "假人名") + ","
                             + p("x", "number", "x") + "," + p("y", "number", "y") + "," + p("z", "number", "z"),
@@ -61,9 +54,6 @@ final class McpServer {
                             + p("file", "string", "mc-agent/lua/ 下的脚本名") + ","
                             + p("ms", "number", "时间预算毫秒，默认 20000"),
                     "\"name\""),
-            tool("mc_skills", "列出全部技能包名字与标题。", "", ""),
-            tool("mc_skill", "取一个技能包全文（带步骤与验收标准）。",
-                    p("name", "string", "技能包名，如 blaze_rods"), "\"name\""),
             tool("mc_api", "调用任意已有 GET 路由（高级用法，参数拼进 query）。",
                     p("path", "string", "路由，如 /scan") + ","
                             + p("query", "string", "query string，如 radius=8&name=Bot1"),
@@ -171,14 +161,6 @@ final class McpServer {
                 path = "/spawn";
                 copy(args, q, "name", "x", "y", "z");
                 break;
-            case "mc_kit":
-                path = "/kit";
-                copy(args, q, "target");
-                break;
-            case "mc_fight":
-                path = "/fight";
-                copy(args, q, "name", "target", "seconds");
-                break;
             case "mc_walk":
                 path = "/walk";
                 copy(args, q, "name", "x", "y", "z");
@@ -190,13 +172,6 @@ final class McpServer {
             case "mc_lua":
                 path = "/lua";
                 copy(args, q, "name", "script", "file", "ms");
-                break;
-            case "mc_skills":
-                path = "/skills";
-                break;
-            case "mc_skill":
-                path = "/skill";
-                copy(args, q, "name");
                 break;
             case "mc_api":
                 path = args.getOrDefault("path", "");

@@ -2,6 +2,7 @@
 
 > 方向：模组本体不再把具体战斗/建造战术写死成 Java 模块，而是提供稳定的“底座”：
 > 工作区 + 受限 Lua 运行时 + 能力桥 + 任务日志 + HTTP/MCP 接口，由模型现场写 Lua 代码来适配具体任务。
+> 旧战斗/军团/Agent 模块与本地小模型接入已移除；模型侧只保留一个 OpenAI 兼容云端 API。
 
 ## 目录与入口
 
@@ -41,7 +42,7 @@ mc.log("target:", tostring(name))
 local players = mc.call("players", {})
 mc.log("players:", tostring(players.ok))
 
--- 调 GET 路由（禁止重入工作台 / agent / brain / lua）
+-- 调 GET 路由（禁止重入工作台 / agent / lua 等）
 local near = mc.get("/near", {name = name, r = 8})
 mc.log("near:", tostring(near.ok))
 
@@ -59,11 +60,11 @@ return "done"
 - `mc.cmd(command)`：以服务端权限执行命令
 - `mc.reward(delta, note?)`：给本轮奖励/惩罚追加手调分（±50 上限），返回是否成功
 - `mc.outcome(true|false, note?)`：标记本轮目标是否完成（完成 +15 / 失败 -5）
-- 传入 `name` 后还会挂上旧的假人快捷函数：`mc.pos()`、`mc.hp()`、`mc.near(r)`、`mc.walk(x,y,z)`、`mc.attack(target,秒)`、`mc.follow(target,秒)`、`mc.wait(秒)`、`mc.fish(秒)`、`mc.use(物品,秒)`、`mc.place(x,y,z,方块,秒)`、`mc.mine(coords,collect)`、`mc.equip(物品,槽位)`、`mc.give(物品,数量)`
+- 传入 `name` 后还会挂上旧的假人快捷函数：`mc.pos()`、`mc.hp()`、`mc.near(r)`、`mc.walk(x,y,z)`、`mc.attack(target,秒)`（6 格内基础攻击，不追击）、`mc.follow(target,秒)`、`mc.wait(秒)`、`mc.fish(秒)`、`mc.use(物品,秒)`、`mc.place(x,y,z,方块,秒)`、`mc.mine(coords,collect)`、`mc.equip(物品,槽位)`、`mc.give(物品,数量)`
 
 ## 与旧 combat 模块的关系
 
-旧的 `ModuleRegistry` / `/module/*` / `combat` 模块接口仍然保留以兼容已有脚本，但不再是新功能的主要方向；新任务优先通过工作台写 Lua 脚本完成。需要长期运行的逻辑可以用 `async=true` 提交，然后用 `/workbench/job` 查询状态。
+旧的 `ModuleRegistry` / `/module/*` / `/combat` / `/army` 等模块接口与源码已经移除，不再兼容旧脚本；新任务统一通过工作台写 Lua 脚本完成。需要长期运行的逻辑可以用 `async=true` 提交，然后用 `/workbench/job` 查询状态。模型接入只保留一个云端大模型 API（`brain.apiKey`、`brain.baseUrl`、`brain.apiModel`）。
 
 ## 实时寻路（模组自带，不由模型现场写）
 
@@ -73,7 +74,7 @@ return "done"
 - 目标 8 邻域（含对角与上下 1 格）全部不可站时快速失败，不再空跑两万个节点。
 - 贴着岩浆/火/岩浆块等危险方块行走会按邻近危险数增加代价（每处 +0.75），尽量绕开。
 - 单次寻路内缓存可站判定；`/walk` 响应与 `/walk/status` 输出 `nodesVisited`、`pathNodes`、`repaths` 与失败原因。
-- `Army.tickWalkGoals` 先判到达再算路径；只在接近需要抬高的路点（≤1.8 格）或水平碰撞（≤2.4 格）时起跳；每 1 秒检查位移，移动 <0.15 视为卡住，连续 2 次自动重算路径，最多重算 3 次后如实失败。
+- `WalkController.tickWalkGoals` 先判到达再算路径；只在接近需要抬高的路点（≤1.8 格）或水平碰撞（≤2.4 格）时起跳；每 1 秒检查位移，移动 <0.15 视为卡住，连续 2 次自动重算路径，最多重算 3 次后如实失败。
 - 以上寻路改动仅通过 Java 编译，**未在游戏内实机验证**。
 
 ## 奖励 / 惩罚机制（reward）
@@ -101,7 +102,7 @@ return "done"
 ```
 
 - 当前权重（常量集中写在 `RewardSystem`）：造成伤害 `+1.0/HP`、受到伤害 `-1.5/HP`、击杀 `+4`、死亡 `-12`、目标完成 `+15` / 失败 `-5`、时间 `-0.01/秒`（上限 -30）、朝目标进度 `+0.05/格`（上限 +10）、手动奖励 `±50`。
-- 采样来源：服务器 tick 读取活动回合假人的血量/存活/位移/目标距离；攻击钩子（`/hit`、`/fight`、战斗循环、`Army.duelAttack` 等近战调用点）记录造成伤害与击杀；脚本用 `mc.reward` / `mc.outcome` 手调；外部调用方用 `/reward/finish?success=...` 传入成败。
+- 采样来源：服务器 tick 读取活动回合假人的血量/存活/位移/目标距离；攻击钩子（`/hit`、`/sandbox` 的单次 attack、Lua `mc.attack` 基础原语）记录造成伤害与击杀；脚本用 `mc.reward` / `mc.outcome` 手调；外部调用方用 `/reward/finish?success=...` 传入成败。
 - 落盘：`<存档>/mc-agent/rewards/<id>.json` 保存完整快照，`mc-agent/rewards.jsonl` 追加摘要，并写 `audit.jsonl`。
 - 限制：弓/投掷物等非近战伤害暂未逐发计入 `damageDealt`；脚本未调用 `mc.outcome` 时 `goalSuccess` 为 `null`；奖励公式是初始版本，尚未通过实机对局调参。
 - 外显接口：HTTP `/reward/*`、能力 `reward_*`、MCP 工具 `mc_reward_*`。

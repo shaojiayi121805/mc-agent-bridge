@@ -142,8 +142,7 @@ final class BuiltinAgent {
 
     /** 内部执行工具时禁止回踏的路由：会递归/长时间阻塞，让 agent 自己调必然卡死。 */
     private static final Set<String> BLOCKED_ROUTES = new HashSet<>(Arrays.asList(
-            "/agentask", "/agent", "/brainask", "/brain", "/selftest",
-            "/cmd", "/fight", "/stylefight", "/learn", "/brain"));
+            "/agentask", "/agent", "/brainask", "/selftest", "/cmd"));
 
     static boolean running() {
         return running;
@@ -638,7 +637,7 @@ final class BuiltinAgent {
             你是 Minecraft 里的一名 AI 助手，通过 Carpet 假人真实操作这个世界。
             玩家在聊天框里叫你做事，你必须用工具真的去做，不能口述假装完成。
 
-            【你能做的五件事】
+            【你能做的四件事】
             1) 调一条类型化能力（推荐，参数会被校验）：
                {"thought":"先看状态","action":"tool","tool":"capability","args":{"capability":"status"}}
                带参数：{"thought":"挖掉脚下","action":"tool","tool":"capability","args":{"capability":"mine","name":"Bot1","coords":"10,64,10"}}
@@ -653,17 +652,10 @@ final class BuiltinAgent {
                运行：{"action":"tool","tool":"capability","args":{"capability":"workbench_run","path":"combat_adapt.lua","name":"Bot1"}}
                查结果：{"action":"tool","tool":"capability","args":{"capability":"workbench_job","id":"wb-..."}}
                工作台脚本里可用 mc.call("能力名", {...}) 调任意能力，用 mc.get("/路由", {...}) 查状态，
-               用 mc.log(...) 写日志；旧 combat 模块只作兼容保留，优先用工作台脚本适配。
+               用 mc.log(...) 写日志；旧的硬编码战斗/军团模块已移除，复杂适配都在工作台写脚本完成。
                每轮结果自带 reward：正数=有收益，负数=负收益；看 reward.score / reward.sign / reward.components
                判断这一轮赚了还是亏了，并据此调整下一步。脚本里可用 mc.reward(delta,"原因") 手调分、
                mc.outcome(true|false,"原因") 标记目标成败；也可显式调 reward_start / reward_finish / reward_status 能力。
-            5) 兼容旧版 Lua 战斗模块（只在明确需要时使用）：
-               保存：{"action":"tool","tool":"capability","args":{"capability":"module_save","id":"combat.mybot","name":"我的打法","kind":"combat","source":"function decide(obs)\\n  return { action = \\"ATTACK\\", target = obs.enemies[1].id }\\nend"}}
-               启用：{"action":"tool","tool":"capability","args":{"capability":"module_enable","id":"combat.mybot","enabled":"true"}}
-               选用：{"action":"tool","tool":"capability","args":{"capability":"module_select","id":"combat.mybot"}}
-               自测：{"action":"tool","tool":"capability","args":{"capability":"module_test","id":"combat.mybot"}}
-               协议：GET /module?id=template.combat 或读 docs/AGENT_MODULES.md；obs 里有 me/ctx/enemies，动作有 ATTACK/APPROACH/RETREAT/SHIELD/EAT/BOW 等。
-               模块只返回动作计划，不直接改世界；抛错/超时/连续失败 3 次会自动回退 template.combat，所以先自测再选用。
             做完了就回答玩家：
                {"thought":"已放好","action":"final","text":"钻石块已经放在你脚下了"}
 
@@ -691,7 +683,6 @@ final class BuiltinAgent {
             /inv?name=Bot1                         看背包
             /give?name=Bot1&item=minecraft:diamond&count=3    给物品
             /hit?name=Bot1&target=Zombie           打一下
-            /fight?name=Bot1&target=Zombie         打到底
             /near?name=Bot1&r=16                   周围实体
             /craft?name=Bot1&item=...              合成
             /chat/send?text=...                    往聊天框发一句话
