@@ -1,0 +1,89 @@
+# mc-agent 配置示例
+# 首次启动游戏时，模组会在实例根目录自动生成 config/mcagent.properties；
+# 本文件只是示例，不要直接放到 config/ 里（改名为 mcagent.properties 再用）。
+# 改完需重启游戏才生效。
+#
+# 最小可用配置：只填 brain.apiKey 一行（方式 B），其余保持默认即可。
+
+# ---------------------------------------------------------------
+# 聊天前缀：在游戏聊天框用这个开头叫 AI。
+# 注意不要用 / 开头（Minecraft 会把 / 开头的输入当命令，客户端就拦下了，模组收不到）。
+# 可用 << 或 ;; 或 >>
+chat.prefix=<<
+
+# 是否把你发给 AI 的消息回显到聊天框
+chat.echo=true
+
+# ---------------------------------------------------------------
+# HTTP 控制接口端口（只监听 127.0.0.1，不接受外部连接）
+# 改了端口，外部脚本里的地址也要一起改。
+http.port=25599
+
+# ---------------------------------------------------------------
+# 推理后端：两种方式，二选一
+#
+# 方式 A：本机 Ollama（不填 key 就走这条，零成本、断网可用）
+brain.url=http://127.0.0.1:11434/api/chat
+# /brain、/brainask 不指定 model 时的默认模型（必须写 ollama list 里真有的名字）
+# 这里用占位示例，请改成你本机已安装的模型名
+brain.model=qwen3:4b
+
+# 方式 B：云端 API —— 只要填了 brain.apiKey 就自动改走这条，不用装本地模型
+#   任何 OpenAI 兼容服务都行，但本项目只保证 DeepSeek 这条路能跑通。
+# brain.provider 一般留空（填了 key 会自动判定），用于强制指定后端时再填。
+brain.provider=
+brain.apiKey=
+brain.baseUrl=https://api.deepseek.com/v1
+brain.apiModel=deepseek-chat
+
+# ---------------------------------------------------------------
+# 模型档位：你自己选，不用动 apiModel（只在 baseUrl 是 DeepSeek 时 eco/pro 才映射）
+#   eco       省钱：deepseek-chat，回答短
+#   standard  默认：按 brain.apiModel
+#   pro       会想：deepseek-reasoner，更会规划但更贵更慢
+#   custom    完全按 brain.apiModel，不做映射
+brain.tier=standard
+
+# ---------------------------------------------------------------
+# agent 回路：聊天框里叫 AI，谁来「想」
+#   builtin  = 模组自己调模型、自己执行（默认，只需要上面一个 key，不用装任何外部程序）
+#   external = 交给外部程序（需要外部轮询 /chat/inbox 的老方式）
+agent.mode=builtin
+
+# 一条消息最多几轮「模型→工具→模型」（1-12）
+agent.maxSteps=6
+# 单次模型调用的输出上限（推理模型建议 1200 以上）
+agent.maxTokens=900
+
+# ---------------------------------------------------------------
+# 分层军团（军团 → 联邦 → 小队）—— v2 实装，默认关
+# 不开就完全不启动后台线程、不调模型；开了走写死的 8 角色/7 队形/8 战术/23 战略。
+army.enabled=false
+# 一个军团下分几个联邦（1-8）
+army.federations=4
+# 每个小队几个人（3~8；默认 8 才能吃满 8 角色，人不够自动缩编）
+army.squadMin=3
+army.squadMax=8
+# 主循环与各层刷新间隔（秒）；有敌人时实际 1.2 秒一轮
+army.tickSeconds=5
+army.strategySeconds=300
+army.fedSeconds=120
+army.squadSeconds=60
+# 交战半径（格）、每队同时近战人数、单个目标最长攻击秒数
+army.engageRadius=24
+army.maxAttackers=3
+army.engageSeconds=2
+# ↑ 兼容字段；v2.1 改为每轮一次满蓄力攻击，不再按秒连点
+# 训练补装：只补空位，不覆盖更好的装备
+army.issueKit=true
+# 自动战略裁决；关掉后只认 /army/order 指定的目标
+army.autoObjective=true
+# 联邦/小队的本地模型端点；留空 = 跟 brain.url 一致
+# 支持 Ollama 原生 /api/chat，也支持 OpenAI 兼容 /v1/chat/completions
+army.localUrl=
+army.fedModel=qwen3:4b
+army.squadModel=qwen3:4b
+# 军团总司令的模型名；留空 = 跟 army.fedModel 一致
+army.corpsModel=
+# 联邦职责顺序：LOGISTICS/ASSAULT/MAIN/SPEARHEAD（也可写中文）
+army.roles=LOGISTICS,ASSAULT,MAIN,SPEARHEAD

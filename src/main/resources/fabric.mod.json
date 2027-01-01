@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "mcagent",
+  "version": "1.19.0",
+  "name": "MC Agent Bridge",
+  "description": "实验性半成品原型（AI 辅助制作）：为 Carpet 假人提供本地 HTTP 控制接口，并包含可选的脚本与模型接口。功能未完整验证，仅供单人测试与学习研究。",
+  "authors": [
+    "一个不愿透露的初中生"
+  ],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "mcagent.McAgentMod"
+    ]
+  },
+  "mixins": [
+    "mcagent.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.19.3",
+    "minecraft": ">=26.2",
+    "java": ">=25",
+    "carpet": "*"
+  }
+}
+
+
+

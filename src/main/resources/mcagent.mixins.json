@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "mcagent.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "ChatHookMixin"
+  ],
+  "client": [
+    "ClientTickMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

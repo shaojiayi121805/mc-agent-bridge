@@ -1,0 +1,39 @@
+# 构建产物与本地实例
+build/
+out/
+*.class
+
+# 发布件：不要把 jar 提交进仓库（二进制不可审，且会与源码脱节）
+# 发布时作为 Release 附件上传；本地保留 dist/ 仅供自用
+dist/
+
+# 本地依赖（Carpet 等 jar，不随仓库分发）
+.libs/
+libs/
+
+# 运行期数据（游戏生成，不属于源码）
+config/mcagent.properties
+mc-agent/
+doctrine/
+*.nbt
+*.log
+
+# IDE / 编辑器
+.idea/
+*.iml
+.vscode/
+*.code-workspace
+
+# 系统垃圾
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 临时与备份
+*.tmp
+*.bak
+*.orig
+*~
+
+# 源码目录内的历史侧车（不参与编译，不入库）
+*.bak-*

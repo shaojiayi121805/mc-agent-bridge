@@ -1,0 +1,15 @@
+{
+  "dependencies": [
+    {
+      "name": "luaj-jse-3.0.1.jar",
+      "groupId": "org.luaj",
+      "artifactId": "luaj-jse",
+      "version": "3.0.1",
+      "url": "https://repo1.maven.org/maven2/org/luaj/luaj-jse/3.0.1/luaj-jse-3.0.1.jar",
+      "sha256": "9B1F0A3E8F68427C6D74C2BF00AE0E6DBFCE35994D3001FED4CEF6ECDA50BE55",
+      "bytes": 354104,
+      "license": "MIT",
+      "why": "Lua 5.2 解释器，/lua 与 MCP mc_lua 的运行时"
+    }
+  ]
+}
